@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/execution-record.schema.json",
+  "title": "BLACK Framework Agent ExecutionRecord Schema (er*.json) v2.3",
+  "description": "Emitted by the worker agent at the end of a Task Group turn. Contains only agent-claimed file edits, test names added, and deviations—never self-certified verification counts.",
+  "type": "object",
+  "required": [
+    "id",
+    "task_group_id",
+    "agent_profile",
+    "mode",
+    "status",
+    "src_files_modified",
+    "test_files_modified",
+    "deviations"
+  ],
+  "properties": {
+    "id": { "type": "string" },
+    "run_id": { "type": "string" },
+    "task_group_id": { "type": "string" },
+    "project_id": { "type": "string" },
+    "agent_profile": { "type": "string" },
+    "agent_model": { "type": "string" },
+    "mode": {
+      "type": "string",
+      "enum": ["phase-0-contract", "initial-build", "remediation", "adversarial-qa", "debt-harvest"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["COMPLETED", "HALTED_BACKPRESSURE", "FAILED"]
+    },
+    "git_base_commit": { "type": "string" },
+    "git_head_commit": { "type": "string" },
+    "remediation_attempt": { "type": "integer", "minimum": 0, "maximum": 3 },
+    "src_files_modified": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "test_files_modified": {
+      "type": "array",
+      "description": "Must be empty [] when mode == 'remediation' (Rule 12/17).",
+      "items": { "type": "string" }
+    },
+    "tests_added": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "deviations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["class", "description"],
+        "properties": {
+          "class": { "type": "string", "enum": ["minor", "architectural"] },
+          "description": { "type": "string" },
+          "files": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "dispatched_at": { "type": "string" },
+    "completed_at": { "type": "string" },
+    "agent_log": { "type": "string" }
+  },
+  "additionalProperties": false
+}
+

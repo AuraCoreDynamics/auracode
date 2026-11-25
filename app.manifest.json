@@ -1,30 +1,51 @@
 {
-  "schemaVersion": "1.0",
+  "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
   "appId": "auracode",
-  "name": "AuraCode",
-  "version": "0.2.0",
-  "description": "Terminal-native, vendor-agnostic AI coding assistant.",
-  "author": "AuraCore Dynamics Inc.",
-  "installer": {
-    "path": "install.bat",
-    "args": [],
-    "requiredOs": "windows"
-  },
-  "startup": {
-    "path": "auracode.exe",
-    "args": ["start"]
-  },
-  "services": {
-    "poller": {
-      "path": "auracode.exe",
-      "args": ["poller"],
-      "autoRestart": true
+  "name": "AuraCode - Unified DevSecOps & BLACK Deterministic Engineering Plane",
+  "version": "1.0.0",
+  "description": "Unified terminal-native AI coding assistant, deterministic BLACK execution & architecture graph engine, and supervisory oversight workbench.",
+  "websiteUrl": "https://github.com/AuraCoreDynamics/auracode",
+  "repositoryUrl": "https://github.com/AuraCoreDynamics/auracode.git",
+  "services": [
+    {
+      "masId": "auracode-workbench",
+      "displayName": "AuraCode & BLACK Supervisory Oversight Workbench",
+      "mode": "LocalOnly",
+      "runtime": "Python",
+      "pythonConfig": {
+        "pythonExecutable": "python",
+        "arguments": "-m black_framework.cli ui --port 8765",
+        "managedVenv": "sprout-auracode"
+      }
     }
-  },
-  "cellGovernance": {
-    "targetCells": ["developer-node", "builder-node"],
-    "requiredOs": "windows",
-    "minRamMb": 512,
-    "requiresGpu": false
+  ],
+  "guiEntryPoints": [
+    {
+      "name": "workbench",
+      "context": "Python",
+      "entryCommand": "python -m black_framework.cli ui --port {port}",
+      "description": "Launch Unified AuraCode & BLACK Oversight Workbench"
+    }
+  ],
+  "distribution": {
+    "channels": [
+      "stable"
+    ],
+    "artifacts": [
+      "src/black_framework/schemas/*.json",
+      "src/black_framework/framework_registry.yaml",
+      "src/black_framework/packs/*.md"
+    ],
+    "defaultPort": 8765,
+    "entrypointCommand": "python -m black_framework.cli ui --port {port}",
+    "createLaunchers": true,
+    "createDesktopShortcut": true,
+    "skills": [
+      "skills/black-orchestrator",
+      "skills/black-epic-orchestrator",
+      "skills/black-plan-and-score",
+      "skills/black-preflight-and-redteam",
+      "skills/black-ci-and-repair"
+    ]
   }
 }

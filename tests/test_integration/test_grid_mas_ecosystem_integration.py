@@ -113,8 +113,11 @@ async def test_e2e_mcp_reverse_tools_suite() -> None:
 
 
 @pytest.mark.asyncio
-async def test_e2e_multi_workspace_api(aiohttp_client, tmp_path: Path) -> None:
+async def test_e2e_multi_workspace_api(aiohttp_client, tmp_path: Path, monkeypatch) -> None:
     """Verify fleet workspace manager REST endpoints."""
+    import auracode.engine.fleet_manager as fm_mod
+
+    monkeypatch.setattr(fm_mod, "DEFAULT_WORKSPACES_FILE", tmp_path / "workspaces.json")
     mock_engine = MagicMock()
     mock_engine.config.auth_token = None
     app = create_app(mock_engine)

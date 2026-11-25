@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from auracode.models.request import EngineRequest, RequestIntent
 from auracode.routing.artifacts import parse_artifact_payload
 from auracode.utils.journal import FileJournal
+from black_framework.fmoe_bridge import scan_git_preflight_and_conflicts
+from black_framework.preflight_audit import scan_python_file
 
 if TYPE_CHECKING:
     from auracode.engine.core import AuraCodeEngine
@@ -32,6 +36,15 @@ _DEFAULT_IGNORED = {
     "venv",
     "dist",
     "build",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".black",
+    ".auracode",
+    "site-packages",
+    "conda",
+    "bin",
+    "obj",
 }
 
 
@@ -127,25 +140,38 @@ class ConflictMarkerParser:
         if not root_path.is_dir():
             return conflicted
 
-        for p in root_path.rglob("*"):
-            if any(part in _DEFAULT_IGNORED for part in p.parts):
-                continue
-            if p.is_file() and p.stat().st_size <= 1_000_000:
+        for dirpath, dirnames, filenames in os.walk(root_path):
+            dirnames[:] = [d for d in dirnames if d not in _DEFAULT_IGNORED]
+            for fname in filenames:
+                p = Path(dirpath) / fname
                 try:
-                    content = p.read_text(encoding="utf-8", errors="replace")
-                    if "<<<<<<<" in content and "=======" in content and ">>>>>>>" in content:
-                        conflicted.append(p)
+                    if p.stat().st_size <= 1_000_000:
+                        content = p.read_text(encoding="utf-8", errors="replace")
+                        if "<<<<<<<" in content and "=======" in content and ">>>>>>>" in content:
+                            conflicted.append(p)
                 except OSError:
                     continue
         return sorted(conflicted)
+
+    @staticmethod
+    def scan_workspace_summary(root_dir: str = ".", check_preflight: bool = True) -> dict[str, Any]:
+        """Run deterministic BLACK conflict & AST preflight scan on workspace."""
+        return scan_git_preflight_and_conflicts(Path(root_dir), check_preflight=check_preflight)
 
 
 class MergeConflictResolver:
     """Uses AuraCode engine to semantically resolve 3-way Git merge conflicts."""
 
-    def __init__(self, engine: AuraCodeEngine, journal: FileJournal | None = None) -> None:
+    def __init__(
+        self,
+        engine: AuraCodeEngine,
+        journal: FileJournal | None = None,
+        *,
+        enforce_black_preflight: bool = True,
+    ) -> None:
         self.engine = engine
         self.journal = journal or getattr(engine, "_journal", None) or FileJournal()
+        self.enforce_black_preflight = enforce_black_preflight
 
     async def resolve_file(self, target_path: Path | str) -> tuple[bool, str]:
         """Resolve all merge conflicts in a file transactionally.
@@ -203,6 +229,24 @@ class MergeConflictResolver:
         # Verify no remaining conflict markers
         if any(marker in resolved_text for marker in ("<<<<<<<", "=======", ">>>>>>>")):
             return False, "Synthesized resolution still contained Git conflict markers."
+
+        # Verify BLACK AST preflight on resolved Python source files
+        if self.enforce_black_preflight and p.suffix.lower() == ".py":
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".py", encoding="utf-8", delete=False
+            ) as tmp_f:
+                tmp_f.write(resolved_text)
+                tmp_path = Path(tmp_f.name)
+            try:
+                pf_issues = scan_python_file(tmp_path, p.name, phase=1, allow_loopback=True)
+                blocking = [i for i in pf_issues if not i.startswith("[WARNING]")]
+                if blocking:
+                    return (
+                        False,
+                        f"Resolved Python file failed BLACK AST preflight: {'; '.join(blocking)}",
+                    )
+            finally:
+                tmp_path.unlink(missing_ok=True)
 
         # Transactionally write and journal
         try:

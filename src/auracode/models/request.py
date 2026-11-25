@@ -24,6 +24,8 @@ class RequestIntent(StrEnum):
     GENERATE_TESTS = "generate_tests"
     CROSS_FILE_EDIT = "cross_file_edit"
     ARCHITECTURE_TRACE = "architecture_trace"
+    OPS_TRIAGE = "ops_triage"
+    REMEDIATE = "remediate"
 
 
 class ExecutionMode(StrEnum):

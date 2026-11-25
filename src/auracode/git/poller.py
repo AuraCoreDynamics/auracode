@@ -6,12 +6,14 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from black_framework.fmoe_bridge import execute_command_safe
+from black_framework.preflight_audit import run_preflight
 
 from ..grid.lifecycle_client import LifecycleManagementClient
 from .mirror_service import GitMirrorService
@@ -22,8 +24,9 @@ logger = logging.getLogger(__name__)
 class GitMirrorPoller:
     """Polls bare/mirror repositories to detect pushes to monitored branches.
 
-    When a change is detected, runs optional pre-flight verification gates before
-    triggering an app restart via LifecycleManagementClient.
+    When a change is detected, runs optional pre-flight verification gates
+    (including deterministic BLACK AST preflight) before triggering an app restart
+    via LifecycleManagementClient.
     """
 
     def __init__(
@@ -34,6 +37,7 @@ class GitMirrorPoller:
         preflight_timeout: int = 120,
         event_bus: Any | None = None,
         mas_client: Any | None = None,
+        enforce_black_ast_preflight: bool = False,
     ) -> None:
         self.mirror_service = mirror_service
         self.lifecycle_client = lifecycle_client
@@ -43,6 +47,12 @@ class GitMirrorPoller:
         self.preflight_timeout = preflight_timeout
         self.event_bus = event_bus
         self.mas_client = mas_client
+        env_black_pf = os.environ.get("AURACODE_GIT_BLACK_PREFLIGHT", "").strip().lower()
+        self.enforce_black_ast_preflight = enforce_black_ast_preflight or env_black_pf in (
+            "1",
+            "true",
+            "yes",
+        )
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_hashes: dict[str, str] = {}
@@ -62,7 +72,7 @@ class GitMirrorPoller:
         mapping_file = os.environ.get("AURACODE_REPO_MAPPING_FILE")
         if mapping_file and Path(mapping_file).exists():
             try:
-                with open(mapping_file) as f:
+                with open(mapping_file, encoding="utf-8") as f:
                     return json.load(f)
             except Exception as e:
                 logger.error(f"Failed to load repo mapping from {mapping_file}: {e}")
@@ -130,7 +140,7 @@ class GitMirrorPoller:
                         "app_id": app_id,
                     },
                 )
-                if self.preflight_command:
+                if self.preflight_command or self.enforce_black_ast_preflight:
                     passed = self._run_preflight(repo_dir, current_hash, app_id)
                     if not passed:
                         self._last_hashes[repo_name] = current_hash
@@ -142,7 +152,7 @@ class GitMirrorPoller:
             self._last_hashes[repo_name] = current_hash
 
     def _run_preflight(self, repo_dir: Path, commit_hash: str, app_id: str) -> bool:
-        """Run pre-flight verification command against a clean checkout of the commit."""
+        """Run pre-flight verification gates against a clean checkout of the commit."""
         scratch_dir = Path(tempfile.mkdtemp(prefix=f"preflight_{app_id}_"))
         start_time = time.time()
         try:
@@ -152,37 +162,90 @@ class GitMirrorPoller:
             )
             self.mirror_service._run_git(["checkout", commit_hash], cwd=scratch_dir)
 
-            logger.info(
-                f"Running pre-flight `{self.preflight_command}` for {app_id} at {commit_hash}"
+            run_black_ast = self.enforce_black_ast_preflight or (
+                self.preflight_command == "black-preflight"
             )
-            proc = subprocess.run(
-                self.preflight_command,
-                shell=True,
-                stdin=subprocess.DEVNULL,
-                cwd=scratch_dir,
-                capture_output=True,
-                text=True,
-                timeout=self.preflight_timeout,
-            )
-            duration_ms = int((time.time() - start_time) * 1000)
-            if proc.returncode != 0:
-                logger.error(
-                    f"Pre-flight verification failed for {app_id} at {commit_hash} "
-                    f"(exit {proc.returncode}, {duration_ms}ms). Restart aborted."
+            if run_black_ast:
+                pf_code, pf_issues, pf_scanned = run_preflight(
+                    scratch_dir,
+                    phase=1,
+                    verbose=False,
                 )
-                self._record_preflight_error(app_id, commit_hash, proc.stdout, proc.stderr)
+                blocking_issues = [i for i in pf_issues if not i.startswith("[WARNING]")]
+                duration_ms = int((time.time() - start_time) * 1000)
+                if pf_code != 0 or blocking_issues:
+                    logger.error(
+                        f"BLACK AST pre-flight blocked {app_id} at {commit_hash} "
+                        f"({len(blocking_issues)} errors, {duration_ms}ms)."
+                    )
+                    self._record_preflight_error(
+                        app_id,
+                        commit_hash,
+                        "",
+                        "\n".join(blocking_issues),
+                    )
+                    self._emit(
+                        "git.preflight.black_blocked",
+                        {
+                            "app_id": app_id,
+                            "commit": commit_hash,
+                            "scanned_files": pf_scanned,
+                            "issues": blocking_issues,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                    self._emit(
+                        "git.preflight_result",
+                        {
+                            "app_id": app_id,
+                            "commit": commit_hash,
+                            "passed": False,
+                            "returncode": 1,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                    return False
+
                 self._emit(
-                    "git.preflight_result",
+                    "git.preflight.black_passed",
                     {
                         "app_id": app_id,
                         "commit": commit_hash,
-                        "passed": False,
-                        "returncode": proc.returncode,
+                        "scanned_files": pf_scanned,
+                        "issues": pf_issues,
                         "duration_ms": duration_ms,
                     },
                 )
-                return False
 
+            if self.preflight_command and self.preflight_command != "black-preflight":
+                logger.info(
+                    f"Running pre-flight `{self.preflight_command}` for {app_id} at {commit_hash}"
+                )
+                returncode, stdout, stderr = execute_command_safe(
+                    self.preflight_command,
+                    cwd=scratch_dir,
+                    timeout=self.preflight_timeout,
+                )
+                duration_ms = int((time.time() - start_time) * 1000)
+                if returncode != 0:
+                    logger.error(
+                        f"Pre-flight verification failed for {app_id} at {commit_hash} "
+                        f"(exit {returncode}, {duration_ms}ms). Restart aborted."
+                    )
+                    self._record_preflight_error(app_id, commit_hash, stdout, stderr)
+                    self._emit(
+                        "git.preflight_result",
+                        {
+                            "app_id": app_id,
+                            "commit": commit_hash,
+                            "passed": False,
+                            "returncode": returncode,
+                            "duration_ms": duration_ms,
+                        },
+                    )
+                    return False
+
+            duration_ms = int((time.time() - start_time) * 1000)
             logger.info(
                 f"Pre-flight verification passed for {app_id} at {commit_hash} ({duration_ms}ms)."
             )
@@ -234,6 +297,6 @@ class GitMirrorPoller:
             )
             if output:
                 return output.split()[0]
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"Could not read branch hash for {branch}: {exc}")
         return None

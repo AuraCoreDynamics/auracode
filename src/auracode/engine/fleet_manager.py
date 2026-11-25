@@ -86,7 +86,10 @@ class FleetWorkspaceManager:
         branch = "unknown"
         is_dirty = False
 
-        if (root_p / ".git").exists():
+        is_git = (root_p / ".git").exists()
+        conflicts: list[Any] = []
+
+        if is_git:
             try:
                 res = subprocess.run(
                     ["git", "branch", "--show-current"],
@@ -107,10 +110,22 @@ class FleetWorkspaceManager:
                 )
                 if st_res.returncode == 0 and st_res.stdout.strip():
                     is_dirty = True
+
+                cf_res = subprocess.run(
+                    ["git", "diff", "--name-only", "--diff-filter=U"],
+                    cwd=str(root_p),
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                if cf_res.returncode == 0 and cf_res.stdout.strip():
+                    conflicts = [
+                        line.strip() for line in cf_res.stdout.splitlines() if line.strip()
+                    ]
             except Exception as exc:
                 logger.debug("Git scan error in %s: %s", root_p, exc)
-
-        conflicts = ConflictMarkerParser.find_conflicted_files(str(root_p))
+        else:
+            conflicts = ConflictMarkerParser.find_conflicted_files(str(root_p))
 
         return {
             "name": root_p.name,

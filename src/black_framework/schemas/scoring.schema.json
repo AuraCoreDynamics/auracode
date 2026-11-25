@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/scoring.schema.json",
+  "title": "BLACK Framework Task Group Scoring Schema v2.3",
+  "type": "object",
+  "required": ["taskgroup_id", "generated_at", "overall_complexity", "tags"],
+  "properties": {
+    "schema_version": { "type": "string", "default": "2.3" },
+    "taskgroup_id": { "type": "string", "minLength": 1 },
+    "source_document": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "overall_complexity": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true
+    },
+    "recommended_profile": { "$ref": "#/$defs/profileSlug" },
+    "per_task_group": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/taskGroupScore" }
+    },
+    "task_groups": {
+      "type": "array",
+      "description": "Legacy v2.1/20261030 alias normalized to per_task_group",
+      "items": { "$ref": "#/$defs/taskGroupScore" }
+    },
+    "per_task": {
+      "type": "array",
+      "description": "Legacy v1.1 flat task array",
+      "items": { "$ref": "#/$defs/taskScore" }
+    },
+    "audit_findings": {
+      "type": "object",
+      "properties": {
+        "missing_behavioral_criteria": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/auditFinding" }
+        },
+        "conditional_coverage_gaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/auditFinding" }
+        },
+        "adversarial_testing_gaps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/auditFinding" }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "profileSlug": {
+      "type": "string",
+      "enum": [
+        "scoring-analyst",
+        "contract-architect",
+        "sovereignty-specialist",
+        "domain-builder",
+        "refactoring-surgeon",
+        "integration-authenticity-specialist",
+        "cross-boundary-ui-and-wire-synchronizer",
+        "test-hardener",
+        "adversarial-qa-assessor",
+        "debt-harvester"
+      ]
+    },
+    "taskScore": {
+      "type": "object",
+      "required": ["task_id", "complexity", "risk_flags"],
+      "properties": {
+        "task_id": { "type": "string" },
+        "complexity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "risk_flags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "taskGroupScore": {
+      "type": "object",
+      "required": ["complexity"],
+      "properties": {
+        "group_id": { "type": "string" },
+        "tg_id": { "type": "string" },
+        "name": { "type": "string" },
+        "recommended_profile": { "$ref": "#/$defs/profileSlug" },
+        "complexity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        },
+        "risk_flags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "per_task": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/taskScore" }
+        }
+      }
+    },
+    "auditFinding": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "required": ["id", "target", "description", "status"],
+          "properties": {
+            "id": { "type": "string" },
+            "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+            "target": { "type": "string" },
+            "description": { "type": "string" },
+            "status": {
+              "type": "string",
+              "enum": ["OPEN", "FIXED_IN_PLAN", "ARCHITECT_WAIVED"]
+            },
+            "waiver_reason": { "type": "string" }
+          }
+        }
+      ]
+    }
+  }
+}
+

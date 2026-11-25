@@ -16,6 +16,8 @@ from auracode.models.request import EngineRequest, EngineResponse, RequestIntent
 class OpenAIShimAdapter(BaseAdapter):
     """Adapter bridging the OpenAI-compatible API layer to the engine."""
 
+    _cli_group: click.Group | None = None
+
     @property
     def name(self) -> str:
         return "openai-shim"
@@ -92,4 +94,4 @@ class OpenAIShimAdapter(BaseAdapter):
 
     def get_cli_group(self) -> click.Group | None:
         """No CLI commands for the shim adapter."""
-        return None
+        return self._cli_group

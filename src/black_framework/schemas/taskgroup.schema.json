@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/taskgroup.schema.json",
+  "title": "BLACK Framework TaskGroup Manifest Schema (black-manifest) v2.4",
+  "description": "Deterministic machine-readable IR for Task Groups, topological waves, write masks, and contract symbols.",
+  "type": "object",
+  "required": ["task_groups"],
+  "properties": {
+    "schema_version": { "type": "string", "default": "2.4" },
+    "repos": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "task_groups": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/taskGroupDef" }
+    },
+    "retirements": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/retirementEntry" }
+    },
+    "waivers": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "file_conflicts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/fileConflictEntry" }
+    }
+  },
+  "$defs": {
+    "taskGroupDef": {
+      "type": "object",
+      "required": ["tg_id"],
+      "properties": {
+        "tg_id": { "type": "string" },
+        "wave": { "type": "integer", "minimum": 0 },
+        "profile": { "type": "string" },
+        "name": { "type": "string" },
+        "produces": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "consumes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "produces_symbols": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/symbolSpec" }
+        },
+        "write_globs": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "test_env": {
+          "type": "object"
+        }
+      }
+    },
+    "symbolSpec": {
+      "type": "object",
+      "required": ["file", "symbols"],
+      "properties": {
+        "file": { "type": "string" },
+        "symbols": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "retirementEntry": {
+      "type": "object",
+      "required": ["target", "symbol"],
+      "properties": {
+        "target": { "type": "string" },
+        "symbol": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    },
+    "fileConflictEntry": {
+      "type": "object",
+      "required": ["file", "modified_by", "strategy"],
+      "properties": {
+        "file": { "type": "string" },
+        "modified_by": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "delimited_sections",
+            "constructor_merge",
+            "append_only",
+            "final_assembly",
+            "direct_modification"
+          ]
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}
+

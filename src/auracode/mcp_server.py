@@ -890,6 +890,186 @@ def create_mcp_server(engine: Any) -> Any | None:
         except Exception as e:
             return json.dumps({"status": "error", "node_url": target_url, "message": str(e)})
 
+    @server.tool()
+    async def black_preflight(
+        root_dir: str = ".",
+        phase: int = 1,
+        remediation_mode: bool = False,
+        verify_lock: str = "",
+    ) -> str:
+        """Run deterministic BLACK polyglot AST security, stub, and Rule 12/17 preflight gate."""
+        import json
+        from pathlib import Path
+
+        from black_framework.preflight_audit import run_preflight
+
+        try:
+            lock_in = Path(verify_lock).resolve() if verify_lock else None
+            code, issues, scanned = run_preflight(
+                Path(root_dir).resolve(),
+                phase=phase,
+                remediation_mode=remediation_mode,
+                verify_lock_in=lock_in,
+                verbose=False,
+            )
+            errors = [i for i in issues if not i.startswith("[WARNING]")]
+            warnings = [i for i in issues if i.startswith("[WARNING]")]
+            return json.dumps(
+                {
+                    "passed": code == 0 and len(errors) == 0,
+                    "exit_code": code,
+                    "scanned_files": scanned,
+                    "errors": errors,
+                    "warnings": warnings,
+                },
+                indent=2,
+            )
+        except Exception as e:
+            return json.dumps({"passed": False, "error": str(e)})
+
+    @server.tool()
+    async def black_route_intent(
+        prompt: str = "",
+        scoring_path: str = "",
+        tg_id: str = "",
+        sovereignty: str = "auto",
+    ) -> str:
+        """Deterministically classify FMoE intent, role, capabilities, and sovereignty policy."""
+        import json
+        from pathlib import Path
+
+        from black_framework.fmoe_bridge import classify_and_route
+
+        try:
+            res = classify_and_route(
+                prompt=prompt or None,
+                scoring_path=Path(scoring_path) if scoring_path else None,
+                tg_id=tg_id or None,
+                sovereignty=sovereignty,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def black_git_conflicts(
+        root_dir: str = ".",
+        check_preflight: bool = True,
+    ) -> str:
+        """Scan repository for Git 3-way conflict markers, git status, and AST preflight."""
+        import json
+        from pathlib import Path
+
+        from black_framework.fmoe_bridge import scan_git_preflight_and_conflicts
+
+        try:
+            res = scan_git_preflight_and_conflicts(
+                Path(root_dir),
+                check_preflight=check_preflight,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"passed": False, "error": str(e)})
+
+    @server.tool()
+    async def black_synthesize_commit(
+        repo_path: str = ".",
+        staged_only: bool = True,
+    ) -> str:
+        """Deterministically synthesize a Conventional Commit message and AST impact summary."""
+        import json
+        from pathlib import Path
+
+        from black_framework.fmoe_bridge import synthesize_conventional_commit
+
+        try:
+            res = synthesize_conventional_commit(
+                Path(repo_path),
+                staged_only=staged_only,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"has_changes": False, "error": str(e)})
+
+    @server.tool()
+    async def black_ops_ingest(
+        project_slug: str,
+        repo_root: str = "",
+        ipc_url: str = "",
+        ipc_token: str = "",
+        sprout_db: str = "",
+        events_file: str = "",
+        policy: str = "SUPERVISED",
+    ) -> str:
+        """Ingest, AST-fingerprint, deduplicate, and triage canonical ops.* runtime telemetry."""
+        import json
+        from pathlib import Path
+
+        from black_framework.ops_evaluator import ingest_ops_telemetry
+        from black_framework.store import BlackStore
+
+        try:
+            store = BlackStore()
+            res = ingest_ops_telemetry(
+                store=store,
+                project_slug=project_slug,
+                repo_root=Path(repo_root) if repo_root else None,
+                ipc_url=ipc_url or None,
+                ipc_token=ipc_token or None,
+                sprout_db=Path(sprout_db) if sprout_db else None,
+                events_file=Path(events_file) if events_file else None,
+                policy=policy,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def black_ops_anomalies(
+        project_slug: str = "",
+        status: str = "",
+    ) -> str:
+        """List deduplicated runtime ops anomalies and triage status from BLACK store."""
+        import json
+
+        from black_framework.store import BlackStore
+
+        try:
+            store = BlackStore()
+            items = store.list_ops_anomalies(
+                project_slug=project_slug or None,
+                status=status or None,
+            )
+            return json.dumps({"count": len(items), "anomalies": items}, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def black_ops_triage(
+        anomaly_id: str,
+        decision: str,
+        reviewer: str = "human-architect",
+        notes: str = "",
+    ) -> str:
+        """Promote, dismiss, or resolve an ingested runtime ops anomaly."""
+        import json
+
+        from black_framework.ops_evaluator import triage_ops_anomaly
+        from black_framework.store import BlackStore
+
+        try:
+            store = BlackStore()
+            res = triage_ops_anomaly(
+                store=store,
+                anomaly_id=anomaly_id,
+                action=decision,
+                reviewer=reviewer,
+                notes=notes,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
     return server
 
 

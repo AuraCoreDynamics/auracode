@@ -2,8 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from auracode.models.context import FileContext, SessionContext
-from auracode.models.request import RequestIntent
+from auracode.models.request import (
+    ExecutionMode,
+    ExecutionPolicy,
+    LatencyBudget,
+    RequestIntent,
+    RetrievalMode,
+    RetrievalPolicy,
+    RoutingPreference,
+    SovereigntyEnforcement,
+    SovereigntyPolicy,
+)
+from black_framework.fmoe_bridge import map_black_scoring_to_policy
 
 _MAX_FILE_CHARS = 8_000  # Truncation limit per file in context prompt
 _MAX_CONTEXT_CHARS = 80_000  # Hard cap on total context prompt length
@@ -24,6 +37,8 @@ INTENT_ROLE_MAP: dict[RequestIntent, str] = {
     RequestIntent.GENERATE_TESTS: "coder",
     RequestIntent.CROSS_FILE_EDIT: "coder",
     RequestIntent.ARCHITECTURE_TRACE: "reasoning",
+    RequestIntent.OPS_TRIAGE: "reasoning",
+    RequestIntent.REMEDIATE: "coder",
 }
 
 # Capability profile per intent — what backend features the intent benefits from.
@@ -41,7 +56,35 @@ INTENT_CAPABILITY_MAP: dict[RequestIntent, list[str]] = {
     RequestIntent.GENERATE_TESTS: ["code_generation", "test_aware"],
     RequestIntent.CROSS_FILE_EDIT: ["code_generation", "cross_file"],
     RequestIntent.ARCHITECTURE_TRACE: ["reasoning", "architecture", "cross_file"],
+    RequestIntent.OPS_TRIAGE: ["reasoning", "context_analysis", "diagnostics"],
+    RequestIntent.REMEDIATE: ["code_generation", "diff_aware", "test_aware"],
 }
+
+
+def policy_from_black_scoring(
+    scoring_data: dict[str, Any],
+    tg_id: str | None = None,
+) -> tuple[RequestIntent, ExecutionPolicy, dict[str, Any]]:
+    """Deterministically map a BLACK scoring.json Task Group into AuraCode FMoE policy."""
+    mapped = map_black_scoring_to_policy(scoring_data, tg_id=tg_id)
+    intent = RequestIntent(mapped["intent"])
+    policy = ExecutionPolicy(
+        mode=ExecutionMode(mapped["execution_mode"]),
+        routing=RoutingPreference(mapped["routing_preference"]),
+        sovereignty=SovereigntyPolicy(
+            enforcement=SovereigntyEnforcement(mapped["sovereignty_enforcement"]),
+            sensitivity_label=mapped["sensitivity_label"],
+            audit_labels=list(mapped["audit_labels"]),
+            allow_cloud=bool(mapped["allow_cloud"]),
+        ),
+        retrieval=RetrievalPolicy(
+            mode=RetrievalMode(mapped["retrieval_mode"]),
+            require_citations=bool(mapped["require_citations"]),
+            anchor_preferences=list(mapped["risk_flags"]),
+        ),
+        latency=LatencyBudget(prefer_fast=(mapped["complexity"] == "low")),
+    )
+    return intent, policy, mapped
 
 
 def classify_modification_type(file_ctx: FileContext) -> str:

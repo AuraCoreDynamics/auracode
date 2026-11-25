@@ -7,14 +7,20 @@ from __future__ import annotations
 
 import json
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-
 from auracode.ci.schemas import CiTaskResult, CiTaskStatus
+
+
+def _load_crypto():
+    """Lazy-import cryptography so CLI startup works without optional signing dependencies."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return ec, hashes, serialization
 
 
 def generate_key_pair() -> tuple[str, str]:
     """Generates an ECDSA P-256 key pair returning (pub_hex, priv_hex) in DER format."""
+    ec, _hashes, serialization = _load_crypto()
     private_key = ec.generate_private_key(ec.SECP256R1())
     pub_bytes = private_key.public_key().public_bytes(
         encoding=serialization.Encoding.DER,
@@ -56,6 +62,7 @@ def canonicalize_payload(
 
 def sign_payload(canonical_json: str, private_key_hex: str) -> str:
     """Signs canonical payload with ECDSA P-256 private key and returns hex DER signature."""
+    ec, hashes, serialization = _load_crypto()
     priv_bytes = bytes.fromhex(private_key_hex)
     private_key = serialization.load_der_private_key(priv_bytes, password=None)
     if not isinstance(private_key, ec.EllipticCurvePrivateKey):
@@ -76,6 +83,8 @@ def verify_signature(
     """Verifies an ECDSA P-256 signature against a list of trusted public keys."""
     if not signature_hex or not trusted_public_keys_hex:
         return False
+
+    ec, hashes, serialization = _load_crypto()
 
     try:
         sig_bytes = bytes.fromhex(signature_hex)

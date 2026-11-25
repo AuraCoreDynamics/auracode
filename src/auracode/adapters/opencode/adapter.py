@@ -31,6 +31,8 @@ _INTENT_MAP: dict[str, RequestIntent] = {
 class OpenCodeAdapter(BaseAdapter):
     """AuraCode-native adapter with clean markdown formatting."""
 
+    _cli_group: click.Group | None = None
+
     @property
     def name(self) -> str:
         return "opencode"
@@ -98,4 +100,4 @@ class OpenCodeAdapter(BaseAdapter):
 
     def get_cli_group(self) -> click.Group | None:
         """OpenCode adapter uses the REPL directly; no CLI group."""
-        return None
+        return self._cli_group

@@ -63,7 +63,7 @@ class AppManifest(BaseModel):
     author: str = ""
     installer: InstallerSpec | None = None
     startup: StartupSpec | None = None
-    services: dict[str, ServiceSpec] = Field(default_factory=dict)
+    services: dict[str, ServiceSpec] | list[dict[str, Any]] = Field(default_factory=dict)
     cell_governance: CellGovernanceSpec = Field(
         default_factory=CellGovernanceSpec,
         alias="cellGovernance",
@@ -112,11 +112,12 @@ class ManifestValidator:
         if manifest.startup and not cls._is_safe_relative_path(manifest.startup.path):
             errors.append(f"startup.path must be a safe relative path: {manifest.startup.path!r}")
 
-        for svc_name, svc_spec in manifest.services.items():
-            if not cls._is_safe_relative_path(svc_spec.path):
-                errors.append(
-                    f"services[{svc_name}].path must be a safe relative path: {svc_spec.path!r}"
-                )
+        if isinstance(manifest.services, dict):
+            for svc_name, svc_spec in manifest.services.items():
+                if not cls._is_safe_relative_path(svc_spec.path):
+                    errors.append(
+                        f"services[{svc_name}].path must be a safe relative path: {svc_spec.path!r}"
+                    )
 
         # Verify governance parameters
         if manifest.cell_governance.min_ram_mb < 64:

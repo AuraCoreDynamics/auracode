@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/validation-result.schema.json",
+  "title": "BLACK Framework Orchestrator ValidationResult Schema (vr*.json) v2.3",
+  "description": "Computed exclusively by the Orchestrator and Validation Lenses after verifying worktree diffs, ~/.black/locks/ SHA-256 manifests, black preflight, and test runners.",
+  "type": "object",
+  "required": [
+    "id",
+    "execution_record_id",
+    "task_group_id",
+    "passed",
+    "rule17_lock_verified",
+    "write_mask_verified",
+    "ast_metrics",
+    "test_metrics",
+    "findings",
+    "validated_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "execution_record_id": {
+      "type": "string"
+    },
+    "task_group_id": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "lenses_executed": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "function",
+          "packaging",
+          "security",
+          "concurrency",
+          "resource-lifecycle",
+          "integration",
+          "architecture"
+        ]
+      }
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "rule17_lock_verified": {
+      "type": "boolean"
+    },
+    "write_mask_verified": {
+      "type": "boolean"
+    },
+    "ast_metrics": {
+      "type": "object",
+      "required": [
+        "source_files_scanned",
+        "non_tautological_assertions",
+        "behavioral_stubs_found"
+      ],
+      "properties": {
+        "source_files_scanned": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "non_tautological_assertions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "behavioral_stubs_found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conformance_transport_mocks_found": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "test_metrics": {
+      "type": "object",
+      "required": [
+        "unit_passed",
+        "unit_failed",
+        "conformance_passed",
+        "conformance_failed"
+      ],
+      "properties": {
+        "unit_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit_failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conformance_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conformance_failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped_unapproved": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "lens",
+          "severity",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "lens": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "file_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line_number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "suggestion": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "validated_at": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

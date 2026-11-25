@@ -11,6 +11,8 @@ from auracode.ci.schemas import CiJobDefinition
 class BaseCiAdapter(ABC):
     """Base adapter class for CI system integrations."""
 
+    matrix_supported: bool = True
+
     @property
     @abstractmethod
     def name(self) -> str:
@@ -29,4 +31,4 @@ class BaseCiAdapter(ABC):
 
     def supports_matrix(self) -> bool:
         """Returns True if matrix build expansion is supported."""
-        return True
+        return bool(self.matrix_supported)

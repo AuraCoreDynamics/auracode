@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import subprocess
 import uuid
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from auracode.models.request import EngineRequest, RequestIntent
+from black_framework.fmoe_bridge import synthesize_conventional_commit
 
 if TYPE_CHECKING:
     from auracode.engine.core import AuraCodeEngine
@@ -77,6 +79,20 @@ class CommitSynthesizer:
             msg = "\n".join(lines).strip()
 
         return msg
+
+    async def synthesize_message(self, repo_path: str = ".") -> str:
+        """Alias used by Reverse-MCP tools; falls back to deterministic BLACK synthesis on error."""
+        msg = await self.generate_commit_message(repo_path)
+        if msg.startswith("Error generating commit message:"):
+            det = self.synthesize_deterministic(repo_path, staged_only=True)
+            if det["has_changes"]:
+                return str(det["message"])
+        return msg
+
+    @staticmethod
+    def synthesize_deterministic(repo_path: str = ".", staged_only: bool = True) -> dict[str, Any]:
+        """Deterministically synthesize a Conventional Commit payload via BLACK stdlib bridge."""
+        return synthesize_conventional_commit(Path(repo_path), staged_only=staged_only)
 
     async def commit_staged(
         self,

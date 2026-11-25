@@ -1,4 +1,4 @@
-"""Autonomous self-healing agent execution loop with verification gates."""
+"""Autonomous self-healing agent execution loop with BLACK deterministic verification gates."""
 
 from __future__ import annotations
 
@@ -27,11 +27,33 @@ from auracode.models.verification import (
 )
 from auracode.routing.artifacts import execute_modifications, parse_artifact_payload
 from auracode.utils.journal import FileJournal
+from black_framework.fmoe_bridge import build_turn_records
+from black_framework.preflight_audit import (
+    discover_source_files,
+    is_test_path,
+    run_preflight,
+    verify_test_locks,
+)
+from black_framework.store import BlackStore
 
 if TYPE_CHECKING:
     from auracode.engine.core import AuraCodeEngine
 
 log = structlog.get_logger()
+
+
+def _snapshot_py_mtimes(root: Path) -> dict[str, tuple[int, int]]:
+    snap: dict[str, tuple[int, int]] = {}
+    if not root.is_dir():
+        return snap
+    for src in discover_source_files(root):
+        if src.suffix.lower() == ".py":
+            try:
+                st = src.stat()
+                snap[src.relative_to(root).as_posix()] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    return snap
 
 
 class AgenticExecutionLoop:
@@ -42,11 +64,22 @@ class AgenticExecutionLoop:
         engine: AuraCodeEngine,
         journal: FileJournal | None = None,
         event_bus: Any | None = None,
+        *,
+        effort_id: str | None = None,
+        tg_id: str | None = None,
+        black_home: Path | None = None,
+        enforce_black_preflight: bool = True,
+        test_lock_manifest: Path | None = None,
     ) -> None:
         self.engine = engine
         self.journal = journal or getattr(engine, "_journal", None) or FileJournal()
         self.engine._journal = self.journal
         self.event_bus = event_bus or getattr(engine, "event_bus", None)
+        self.effort_id = effort_id
+        self.tg_id = tg_id
+        self.black_home = black_home
+        self.enforce_black_preflight = enforce_black_preflight
+        self.test_lock_manifest = test_lock_manifest
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.event_bus:
@@ -60,17 +93,28 @@ class AgenticExecutionLoop:
         request: EngineRequest,
         verification: VerificationCommand | None = None,
         budget: RemediationBudget | None = None,
+        *,
+        effort_id: str | None = None,
+        tg_id: str | None = None,
+        black_home: Path | None = None,
+        enforce_black_preflight: bool | None = None,
+        test_lock_manifest: Path | None = None,
     ) -> AgentLoopResult:
-        """Run the autonomous agent loop with verification and bounded self-healing.
+        """Run the autonomous agent loop with verification and bounded self-healing."""
+        eff_id = effort_id if effort_id is not None else self.effort_id
+        tg_val = tg_id if tg_id is not None else self.tg_id
+        b_home = black_home if black_home is not None else self.black_home
+        do_preflight = (
+            self.enforce_black_preflight
+            if enforce_black_preflight is None
+            else enforce_black_preflight
+        )
+        lock_manifest = (
+            Path(test_lock_manifest)
+            if test_lock_manifest is not None
+            else (Path(self.test_lock_manifest) if self.test_lock_manifest is not None else None)
+        )
 
-        Args:
-            request: Initial engine request to execute.
-            verification: Optional verification command to test code outcomes.
-            budget: Remediation budget limiting retry turns.
-
-        Returns:
-            An AgentLoopResult describing outcome, verifications, and rollback token.
-        """
         budget_state = RemediationBudget(
             max_attempts=(budget.max_attempts if budget else 3),
             current_attempt=0,
@@ -105,20 +149,48 @@ class AgenticExecutionLoop:
             options=initial_options,
             execution_policy=request.execution_policy,
         )
-        work_dir = (
-            request.context.working_directory
-            if (request.context and request.context.working_directory)
-            else "."
-        )
+        if request.context and request.context.working_directory:
+            work_dir = request.context.working_directory
+        elif verification is not None and verification.working_directory != ".":
+            work_dir = verification.working_directory
+        else:
+            work_dir = "."
+
+        work_path = Path(work_dir).resolve()
+        cwd_resolved = Path.cwd().resolve()
+        baseline_mtimes = _snapshot_py_mtimes(work_path) if work_path == cwd_resolved else {}
+        modified_src_files: set[str] = set()
+        modified_test_files: set[str] = set()
+
+        store: BlackStore | None = None
+        project_id = "proj_auracode"
+        if eff_id and tg_val:
+            store = BlackStore(b_home)
+            try:
+                with store._connect(write=False) as conn:
+                    eff_row = store._get_effort_row(conn, eff_id)
+                    project_id = str(eff_row["project_id"])
+            except KeyError:
+                init_info = store.init_effort(
+                    project_slug="auracode",
+                    title=f"AgentLoop {eff_id}",
+                    repos=[str(work_path)],
+                    effort_id=eff_id,
+                )
+                with store._connect(write=False) as conn:
+                    eff_row = store._get_effort_row(conn, init_info["effort_id"])
+                    project_id = str(eff_row["project_id"])
+
         last_response: EngineResponse | None = None
 
         while budget_state.current_attempt <= budget_state.max_attempts:
+            attempt_num = budget_state.current_attempt + 1
             self._emit(
                 "agent.step_started",
                 {
                     "request_id": request.request_id,
-                    "attempt": budget_state.current_attempt + 1,
-                    "intent": request.intent.value,
+                    "attempt": attempt_num,
+                    "intent": current_req.intent.value,
                 },
             )
             last_response = await self.engine.execute(current_req)
@@ -128,7 +200,7 @@ class AgenticExecutionLoop:
                     {
                         "request_id": request.request_id,
                         "status": "error",
-                        "attempt": budget_state.current_attempt + 1,
+                        "attempt": attempt_num,
                     },
                 )
                 return AgentLoopResult(
@@ -152,8 +224,6 @@ class AgenticExecutionLoop:
                         rollback_available=True,
                     )
 
-                # Pre-capture original contents for journal recording
-                work_path = Path(work_dir).resolve()
                 before_map: dict[str, str | None] = {}
                 for mod in payload.modifications:
                     target_p = (work_path / mod.file_path).resolve()
@@ -164,7 +234,7 @@ class AgenticExecutionLoop:
                     else:
                         before_map[mod.file_path] = None
 
-                results = execute_modifications(payload, work_dir)
+                results = execute_modifications(payload, str(work_path))
                 if any(not r.success for r in results):
                     log.error("agent_loop.artifact_failed", results=[r.__dict__ for r in results])
                 else:
@@ -175,6 +245,11 @@ class AgenticExecutionLoop:
                             if target_p.is_file()
                             else None
                         )
+                        rel_mod = mod.file_path.replace("\\", "/")
+                        if is_test_path(rel_mod):
+                            modified_test_files.add(rel_mod)
+                        else:
+                            modified_src_files.add(rel_mod)
                         self.journal.record(
                             path=str(target_p),
                             action=mod.modification_type,
@@ -182,13 +257,37 @@ class AgenticExecutionLoop:
                             after_content=after_content,
                         )
 
-            if verification is None:
+            # Detect modified .py files in workspace
+            has_modified_py = any(f.endswith(".py") for f in modified_src_files)
+            if not has_modified_py and do_preflight:
+                if work_path != cwd_resolved:
+                    py_sources = [
+                        p for p in discover_source_files(work_path) if p.suffix.lower() == ".py"
+                    ]
+                    if py_sources:
+                        has_modified_py = True
+                        for p in py_sources:
+                            modified_src_files.add(p.relative_to(work_path).as_posix())
+                else:
+                    curr_mtimes = _snapshot_py_mtimes(work_path)
+                    for rel_py, sig in curr_mtimes.items():
+                        if baseline_mtimes.get(rel_py) != sig:
+                            has_modified_py = True
+                            modified_src_files.add(rel_py)
+
+            # Fast path when no verification, locks, preflight targets, or BLACK tracking
+            if (
+                verification is None
+                and lock_manifest is None
+                and not (do_preflight and has_modified_py)
+                and store is None
+            ):
                 self._emit(
                     "agent.step_completed",
                     {
                         "request_id": request.request_id,
                         "status": "success",
-                        "attempt": budget_state.current_attempt + 1,
+                        "attempt": attempt_num,
                     },
                 )
                 return AgentLoopResult(
@@ -199,29 +298,125 @@ class AgenticExecutionLoop:
                     rollback_available=True,
                 )
 
-            self._emit(
-                "verification.executed",
-                {
-                    "command": verification.command,
-                    "attempt": budget_state.current_attempt + 1,
-                },
-            )
-            verif_result = await self._run_verification(verification)
+            # 1. Run shell verification command if provided
+            if verification is not None:
+                self._emit(
+                    "verification.executed",
+                    {
+                        "command": verification.command,
+                        "attempt": attempt_num,
+                    },
+                )
+                verif_result = await self._run_verification(verification)
+            else:
+                verif_result = VerificationResult(
+                    command="black-preflight",
+                    exit_code=0,
+                    stdout="",
+                    stderr="",
+                    passed=True,
+                    duration_ms=0,
+                )
+
+            # 2. Enforce Rule 12/17 test lock manifest if provided
+            gate_diagnostics: list[str] = []
+            lock_ok = True
+            if lock_manifest is not None:
+                lock_ok, lock_issues = verify_test_locks(work_path, lock_manifest)
+                if not lock_ok:
+                    gate_diagnostics.extend(lock_issues)
+
+            # 3. Enforce BLACK AST preflight when enabled and modified .py files exist
+            pf_scanned = 0
+            if do_preflight and has_modified_py:
+                pf_code, pf_issues, pf_scanned = run_preflight(
+                    work_path,
+                    phase=1,
+                    verify_lock_in=lock_manifest if lock_manifest is not None else None,
+                    verbose=False,
+                )
+                pf_blocking = [i for i in pf_issues if not i.startswith("[WARNING]")]
+                if pf_code != 0 or pf_blocking:
+                    for err in pf_blocking:
+                        if err not in gate_diagnostics:
+                            gate_diagnostics.append(err)
+
+            if gate_diagnostics:
+                diag_block = "\n".join(gate_diagnostics)
+                combined_stderr = (
+                    f"{verif_result.stderr}\n[BLACK GATE BLOCKED]\n{diag_block}".strip()
+                )
+                verif_result = VerificationResult(
+                    command=verif_result.command,
+                    exit_code=verif_result.exit_code if verif_result.exit_code != 0 else 1,
+                    stdout=verif_result.stdout,
+                    stderr=combined_stderr,
+                    passed=False,
+                    duration_ms=verif_result.duration_ms,
+                )
+
             self._emit(
                 "verification.result",
                 {
-                    "command": verification.command,
+                    "command": verif_result.command,
                     "passed": verif_result.passed,
                     "returncode": verif_result.exit_code,
-                    "attempt": budget_state.current_attempt + 1,
+                    "attempt": attempt_num,
                 },
             )
+            diagnosis_text = (
+                "Passed"
+                if verif_result.passed
+                else (
+                    f"BLACK gate failed: {'; '.join(gate_diagnostics[:3])}"
+                    if gate_diagnostics
+                    else "Verification failed"
+                )
+            )
             step = RemediationStep(
-                attempt=budget_state.current_attempt + 1,
+                attempt=attempt_num,
                 verification=verif_result,
-                diagnosis="Passed" if verif_result.passed else "Verification failed",
+                diagnosis=diagnosis_text,
             )
             remediations.append(step)
+
+            # 4. Record turn in BlackStore when effort_id and tg_id are provided
+            if store is not None and eff_id and tg_val:
+                rec_diags = list(gate_diagnostics)
+                if not verif_result.passed and not rec_diags:
+                    tail_msg = (verif_result.stderr or verif_result.stdout).strip()[-300:]
+                    rec_diags.append(
+                        f"Verification `{verif_result.command}` "
+                        f"exited {verif_result.exit_code}: {tail_msg}"
+                    )
+                turn_mode = (
+                    "remediation"
+                    if attempt_num > 1 or lock_manifest is not None
+                    else "initial-build"
+                )
+                er, vr = build_turn_records(
+                    effort_id=eff_id,
+                    tg_id=tg_val,
+                    project_id=project_id,
+                    attempt=attempt_num,
+                    passed=verif_result.passed,
+                    mode=turn_mode,
+                    agent_model=last_response.model_used or "",
+                    src_files_modified=sorted(modified_src_files),
+                    test_files_modified=sorted(modified_test_files),
+                    scanned_files=max(1, pf_scanned or len(modified_src_files) or 1),
+                    rule17_lock_verified=lock_ok,
+                    diagnostic_messages=rec_diags,
+                    agent_log=f"AuraCode AgenticExecutionLoop attempt {attempt_num}",
+                )
+                store.record_turn(
+                    eff_id,
+                    tg_val,
+                    attempt_num,
+                    er,
+                    validation_result=vr,
+                    worktree_path=str(work_path),
+                )
 
             if verif_result.passed:
                 enriched_response = self._attach_verification_metadata(
@@ -232,7 +427,7 @@ class AgenticExecutionLoop:
                     {
                         "request_id": request.request_id,
                         "status": "success",
-                        "attempt": budget_state.current_attempt + 1,
+                        "attempt": attempt_num,
                     },
                 )
                 return AgentLoopResult(
@@ -249,6 +444,25 @@ class AgenticExecutionLoop:
             )
 
             if budget_state.current_attempt >= budget_state.max_attempts:
+                if store is not None and eff_id and tg_val:
+                    store.emit_exception(
+                        effort_id=eff_id,
+                        tg_id=tg_val,
+                        trigger="REMEDIATION_BUDGET_EXHAUSTED_3_ATTEMPTS",
+                        conflicting_constraint=(
+                            f"Verification failed after {budget_state.current_attempt} attempts: "
+                            f"{diagnosis_text[:300]}"
+                        ),
+                        proposed_alternative=(
+                            "Review recorded ExecutionRecord/ValidationResult diagnostics and "
+                            "amend Task Group plan or decompose changes."
+                        ),
+                        justification=(
+                            "AgenticExecutionLoop exhausted "
+                            f"max_attempts={budget_state.max_attempts} for {tg_val}."
+                        ),
+                        remediation_attempts_used=min(3, max(0, budget_state.current_attempt)),
+                    )
                 enriched_response = self._attach_verification_metadata(
                     last_response, outcome="remediation_exhausted"
                 )
@@ -268,10 +482,14 @@ class AgenticExecutionLoop:
                     rollback_available=True,
                 )
 
+            effective_verif = verification or VerificationCommand(
+                command="black-preflight",
+                working_directory=str(work_path),
+            )
             current_req = self._build_remediation_request(
                 original_request=request,
                 attempt=budget_state.current_attempt,
-                verification=verification,
+                verification=effective_verif,
                 result=verif_result,
             )
 
@@ -339,6 +557,7 @@ class AgenticExecutionLoop:
                 duration_ms=dur_ms,
             )
         except Exception as exc:
+            log.debug("agent_loop.verification_command_error", error=str(exc))
             dur_ms = int((time.perf_counter() - t0) * 1000)
             return VerificationResult(
                 command=verif.command,
@@ -369,7 +588,7 @@ class AgenticExecutionLoop:
         rem_options["_preserve_journal"] = True
         return EngineRequest(
             request_id=f"{original_request.request_id}_remed_{attempt}",
-            intent=RequestIntent.EDIT_CODE,
+            intent=RequestIntent.REMEDIATE,
             prompt=prompt,
             context=original_request.context,
             adapter_name=original_request.adapter_name,
@@ -401,3 +620,39 @@ class AgenticExecutionLoop:
             error=response.error,
             execution_metadata=new_meta,
         )
+
+
+AgentLoop = AgenticExecutionLoop
+
+
+async def run_agent_loop(
+    engine: AuraCodeEngine,
+    request: EngineRequest,
+    verification: VerificationCommand | None = None,
+    budget: RemediationBudget | None = None,
+    *,
+    effort_id: str | None = None,
+    tg_id: str | None = None,
+    black_home: Path | None = None,
+    enforce_black_preflight: bool = True,
+    test_lock_manifest: Path | None = None,
+) -> AgentLoopResult:
+    """Convenience runner executing AgenticExecutionLoop with BLACK deterministic gates."""
+    loop = AgenticExecutionLoop(
+        engine,
+        effort_id=effort_id,
+        tg_id=tg_id,
+        black_home=black_home,
+        enforce_black_preflight=enforce_black_preflight,
+        test_lock_manifest=test_lock_manifest,
+    )
+    return await loop.run(
+        request,
+        verification=verification,
+        budget=budget,
+        effort_id=effort_id,
+        tg_id=tg_id,
+        black_home=black_home,
+        enforce_black_preflight=enforce_black_preflight,
+        test_lock_manifest=test_lock_manifest,
+    )

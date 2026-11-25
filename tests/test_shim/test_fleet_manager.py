@@ -57,7 +57,10 @@ async def test_fleet_workspace_manager_async_list(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_fleet_api_endpoints(aiohttp_client, tmp_path: Path) -> None:
+async def test_fleet_api_endpoints(aiohttp_client, tmp_path: Path, monkeypatch) -> None:
+    import auracode.engine.fleet_manager as fm_mod
+
+    monkeypatch.setattr(fm_mod, "DEFAULT_WORKSPACES_FILE", tmp_path / "workspaces.json")
     mock_engine = MagicMock()
     mock_engine.config.auth_token = None
     app = create_app(mock_engine)
@@ -86,7 +89,10 @@ async def test_fleet_api_endpoints(aiohttp_client, tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_auth_token_middleware(aiohttp_client) -> None:
+async def test_auth_token_middleware(aiohttp_client, tmp_path: Path, monkeypatch) -> None:
+    import auracode.engine.fleet_manager as fm_mod
+
+    monkeypatch.setattr(fm_mod, "DEFAULT_WORKSPACES_FILE", tmp_path / "workspaces.json")
     mock_engine = MagicMock()
     mock_engine.config.auth_token = "secret-token-123"
     app = create_app(mock_engine)

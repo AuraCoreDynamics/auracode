@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auracode"
-version = "0.2.0"
+version = "1.0.0"
 description = "Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts"
 readme = "README.md"
 license = { text = "MIT" }
@@ -79,15 +79,18 @@ Documentation = "https://github.com/AuraCoreDynamics/auracode#readme"
 
 [project.scripts]
 auracode = "auracode.cli:main"
+black = "black_framework.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 auracode = ["py.typed", "assets/*.gguf", "ci/*.json"]
+black_framework = ["framework_registry.yaml", "schemas/*.json", "packs/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 asyncio_mode = "auto"
 addopts = "-p no:napari"
 
@@ -98,3 +101,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/black_framework/**" = ["E501"]
+"tests/black_framework/**" = ["E402", "E501"]

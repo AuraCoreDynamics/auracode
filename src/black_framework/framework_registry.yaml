@@ -1,0 +1,145 @@
+# BLACK Framework v1.0 Declarative Registry
+schema_version: "1.0.0"
+framework_name: "black-framework"
+
+normative_precedence_hierarchy:
+  - rank: 1
+    source: "preflight_audit.py#security-and-rule12-invariants"
+    description: "Hard security, path boundary, archive safety, and Rule 12/17 test lock invariants"
+  - rank: 2
+    source: "Phase-0-Locked-Contracts-and-Tests"
+    description: "Locked Phase 0 JSON Schemas, OpenAPI specs, and immutable Rule 12/17 test suites"
+  - rank: 3
+    source: "TaskGroup-black-manifest-Waivers"
+    description: "Explicit Architect-signed waivers in the Task Group black-manifest"
+  - rank: 4
+    source: "Repository-CLAUDE.md"
+    description: "Target repository CLAUDE.md conventions"
+  - rank: 5
+    source: "Workspace-GEMINI.md"
+    description: "Workspace-level GEMINI.md and .agents/rules/*"
+  - rank: 6
+    source: "Reference-Architecture-Drafts"
+    description: "Non-normative context drafts (must never use [SUPERSEDED_IN_PART])"
+
+universal_golden_rules:
+  - id: 1
+    title: "AI generates. Black orchestrates. The Architect validates."
+  - id: 2
+    title: "Build in layers. Reflect at boundaries. Never cross without looking back."
+  - id: 3
+    title: "Every dependency is a decision. Decisions require authorization."
+  - id: 4
+    title: "Every delivery starts with a summary. The architect's time is the scarcest resource."
+  - id: 5
+    title: "Correct components do not imply a correct system. Verify the connections (and state transitions) end-to-end."
+  - id: 6
+    title: "Agility is for the Architect's Vision. Discipline is for the Agent's Execution."
+  - id: 7
+    title: "Shared state is a liability. Every mutable surface under concurrency must document and prove its safety."
+  - id: 8
+    title: "Iterations decay. Define convergence up front. Stop when discovery finds only polish."
+  - id: 9
+    title: "The machine executes. The architect reflects. The WAL is where reflection lives."
+  - id: 10
+    title: "No pretend adapters or silent behavioral stubs."
+  - id: 11
+    title: "Reconcile wire drift before locking contracts (T0.0); shipped callers hold default precedence; verify with mock-free conformance suites."
+  - id: 12
+    title: "Separation of Duties & Immutable Test Fixtures (No Goalpost Moving)."
+
+profiles:
+  - slug: "scoring-analyst"
+    title: "Scoring Analyst"
+    phase: "pre-dispatch"
+    read_only_repo: true
+    allowed_write_globs: ["~/.black/**/scoring.json"]
+  - slug: "contract-architect"
+    title: "Contract Architect"
+    phase: "phase-0"
+    read_only_repo: false
+    allowed_write_globs: ["schemas/**", "openapi/**", "docs/**", "*.md", "fixtures/**", "**/contracts/**", "**/models.py", "**/*.csproj", "pyproject.toml", "tests/test_*schema*"]
+  - slug: "sovereignty-specialist"
+    title: "Sovereignty Specialist"
+    phase: "execution"
+    read_only_repo: false
+    allowed_write_globs: ["src/**", "tests/unit/**", "tests/conformance/**", "pyproject.toml", "*.csproj"]
+  - slug: "domain-builder"
+    title: "Domain Builder"
+    phase: "execution"
+    read_only_repo: false
+    allowed_write_globs: ["src/**", "tests/unit/**"]
+  - slug: "refactoring-surgeon"
+    title: "Refactoring Surgeon"
+    phase: "execution"
+    read_only_repo: false
+    allowed_write_globs: ["src/**", "pyproject.toml", "*.csproj", "CLAUDE.md", "README.md"]
+  - slug: "integration-authenticity-specialist"
+    title: "Integration Authenticity Specialist"
+    phase: "execution"
+    read_only_repo: false
+    allowed_write_globs: ["src/**/adapters/**", "src/**/clients/**", "tests/conformance/**"]
+  - slug: "cross-boundary-ui-and-wire-synchronizer"
+    title: "Cross-Boundary UI & Wire Synchronizer"
+    phase: "execution"
+    read_only_repo: false
+    allowed_write_globs: ["**/ui/**", "**/static/**", "tests/**/test_*ui*"]
+  - slug: "test-hardener"
+    title: "Test Hardener"
+    phase: "verification"
+    read_only_repo: false
+    allowed_write_globs: ["tests/**"]
+  - slug: "adversarial-qa-assessor"
+    title: "Adversarial QA Assessor"
+    phase: "red-team"
+    read_only_repo: false
+    allowed_write_globs: ["tests/adversarial/**", "tests/conformance/**", "~/.black/**/vr*.json"]
+  - slug: "debt-harvester"
+    title: "Debt Harvester"
+    phase: "post-gate"
+    read_only_repo: true
+    allowed_write_globs: ["~/.black/**/debt.md"]
+  - slug: "epic-orchestrator"
+    title: "Cross-Project Epic Orchestrator"
+    phase: "epic-orchestration"
+    read_only_repo: false
+    allowed_write_globs: ["~/.black/**", "co-architect/**", "handoffs/**"]
+
+domain_rule_packs:
+  - id: "ui-wire-sync"
+    path: "packs/ui-wire-sync.md"
+    trigger_tags: ["ui-boundary", "cross-sovereignty", "web-static"]
+    validation_lens: "integration"
+  - id: "distributed-shared-fs"
+    path: "packs/distributed-shared-fs.md"
+    trigger_tags: ["concurrency", "concurrency-shared-state", "shared-network-fs", "file-system-untrusted"]
+    validation_lens: "concurrency"
+  - id: "loopback-and-ipc"
+    path: "packs/loopback-and-ipc.md"
+    trigger_tags: ["network-risky", "loopback-http-ui", "local-ipc"]
+    validation_lens: "security"
+  - id: "windows-userspace"
+    path: "packs/windows-userspace.md"
+    trigger_tags: ["windows-userspace", "process-invocation"]
+    validation_lens: "resource-lifecycle"
+  - id: "python-and-polyglot-packaging"
+    path: "packs/python-and-polyglot-packaging.md"
+    trigger_tags: ["packaging", "multi-repo", "new-dependency", "schema-change", "interface-mutation"]
+    validation_lens: "packaging"
+  - id: "financial-and-scientific-math"
+    path: "packs/financial-and-scientific-math.md"
+    trigger_tags: ["financial-math", "scientific-precision", "simulation"]
+    validation_lens: "function"
+  - id: "graph-and-projection"
+    path: "packs/graph-and-projection.md"
+    trigger_tags: ["graph-temporal", "projection-hydration"]
+    validation_lens: "function"
+
+schemas:
+  taskgroup: "schemas/taskgroup.schema.json"
+  scoring: "schemas/scoring.schema.json"
+  execution_record: "schemas/execution-record.schema.json"
+  validation_result: "schemas/validation-result.schema.json"
+  design_exception_report: "schemas/design-exception-report.schema.json"
+  epic: "schemas/epic.schema.json"
+

@@ -26,7 +26,7 @@ def engine_request_to_grid(
     str_options: dict[str, str] = {}
     if options:
         for k, v in options.items():
-            if isinstance(v, (str, int, float, bool)):
+            if isinstance(v, str | int | float | bool):
                 str_options[k] = str(v)
             else:
                 str_options[k] = json.dumps(v)

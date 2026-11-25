@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/design-exception-report.schema.json",
+  "title": "BLACK Framework DesignExceptionReport Schema v2.3",
+  "description": "Emitted when an agent halts on an Architectural Violation or exhausts its 3-attempt remediation budget.",
+  "type": "object",
+  "required": [
+    "report_id",
+    "task_group_id",
+    "trigger",
+    "state",
+    "conflicting_constraint",
+    "proposed_alternative",
+    "functional_to_cost_justification",
+    "created_at"
+  ],
+  "properties": {
+    "report_id": { "type": "string" },
+    "run_id": { "type": "string" },
+    "task_group_id": { "type": "string" },
+    "trigger": {
+      "type": "string",
+      "enum": [
+        "PHASE0_CONTRACT_CONFLICT",
+        "MISSING_UPSTREAM_SYMBOL",
+        "WORKSPACE_RULE_COLLISION",
+        "REMEDIATION_BUDGET_EXHAUSTED_3_ATTEMPTS",
+        "UNRESOLVED_SCORING_AUDIT_FINDING"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": ["HALTED", "OVERRIDE_APPROVED", "PLAN_AMENDED", "RESUMED", "ABORTED"]
+    },
+    "remediation_attempts_used": { "type": "integer", "minimum": 0, "maximum": 3 },
+    "conflicting_constraint": { "type": "string" },
+    "proposed_alternative": { "type": "string" },
+    "functional_to_cost_justification": { "type": "string" },
+    "affected_task_groups": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "architect_resolution": {
+      "type": ["object", "null"],
+      "properties": {
+        "decision": { "type": "string", "enum": ["OVERRIDE_APPROVED", "PLAN_AMENDED", "ABORTED"] },
+        "waiver_added": { "type": "string" },
+        "notes": { "type": "string" },
+        "resolved_at": { "type": "string" }
+      }
+    },
+    "created_at": { "type": "string" }
+  },
+  "additionalProperties": false
+}
+

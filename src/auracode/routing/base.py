@@ -150,6 +150,9 @@ class BaseRouterBackend(ABC):
 
     async def get_active_analyzer(self) -> AnalyzerInfo | None:
         """Return the currently active route analyzer, or None."""
+        for analyzer in await self.list_analyzers():
+            if analyzer.is_active:
+                return analyzer
         return None
 
     async def set_active_analyzer(self, analyzer_id: str | None) -> bool:

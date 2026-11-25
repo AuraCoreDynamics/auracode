@@ -1,6 +1,6 @@
 # AuraCode
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **Terminal-native, sovereign, and vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts.**
 
@@ -829,8 +829,31 @@ auracode bundle pack app.manifest.json dist/my-app.aurabundle
 auracode bundle inspect dist/my-app.aurabundle
 ```
 
-### 6. Autonomous CI/CD Subsystem (`auracode ci`)
-AuraCode v0.2.0 includes a vendor-agnostic CI/CD orchestration and closed-loop repair subsystem:
+### 6. Autonomous CI/CD Subsystem (`auracode ci`) & BLACK Engineering Plane (`black`)
+AuraCode v1.0.0 unifies a vendor-agnostic CI/CD orchestration subsystem with the 100% stdlib **BLACK Deterministic Engineering Plane** (`black` CLI and `black-*` skills; see [BLACK.md](./BLACK.md)):
+
+```bash
+# Launch the Unified AuraCode | BLACK Supervisory Oversight Workbench (:8765)
+auracode ui --port 8765
+black ui --port 8765
+
+# Run deterministic Code-vs-Docs Capability Catalog & WAL parity checks
+black parity --root . --json
+
+# Run workspace doctor & post-wave AST debt harvest
+black doctor --root .
+black debt-harvest --repo . --json
+
+# Continuous Runtime Telemetry Ingestion, AST Fingerprinting & Supervisory Bug Triage
+black ops-ingest --project auracode --repo . --policy SUPERVISED --json
+black ops-anomalies --project auracode --json
+black ops-triage --anomaly <anomaly_id> --decision promote --json
+
+# Deterministic FMoE routing, Git conflict/AST preflight, commit synthesis & bounded remediation
+black route-intent --prompt "Triage failing CI job" --json
+black git-poller --repo . --json
+black synthesize-commit --repo . --json
+```
 
 ```bash
 # Parse workflows (GitHub Actions, GitLab CI, Azure Pipelines) into unified execution graphs

@@ -215,7 +215,14 @@ class TestMcpServerIntegration:
             assert "auracode_write_file" in registered_tools
             assert "auracode_edit_file" in registered_tools
             assert "auracode_bash" in registered_tools
-            assert len(registered_tools) == 30
+            assert "black_preflight" in registered_tools
+            assert "black_route_intent" in registered_tools
+            assert "black_git_conflicts" in registered_tools
+            assert "black_synthesize_commit" in registered_tools
+            assert "black_ops_ingest" in registered_tools
+            assert "black_ops_anomalies" in registered_tools
+            assert "black_ops_triage" in registered_tools
+            assert len(registered_tools) == 37
 
         finally:
             if saved is not None:

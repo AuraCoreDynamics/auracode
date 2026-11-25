@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/epic.schema.json",
+  "title": "BLACK Framework Cross-Project Epic Manifest Schema v2.5",
+  "description": "Deterministic machine-readable IR for Cross-Project Epics, multi-repo effort coordination, sync barriers, and phase gates.",
+  "type": "object",
+  "required": ["epic_id", "title", "efforts"],
+  "properties": {
+    "schema_version": { "type": "string", "default": "2.5" },
+    "epic_id": { "type": "string" },
+    "slug": { "type": "string" },
+    "title": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["PLANNING", "ACTIVE", "BLOCKED", "COMPLETED", "CANCELLED"],
+      "default": "PLANNING"
+    },
+    "lead_project": { "type": "string" },
+    "member_projects": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "charter_md": { "type": "string" },
+    "sync_barriers": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/syncBarrierDef" }
+    },
+    "efforts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/epicEffortDef" }
+    },
+    "phase_gates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/phaseGateDef" }
+    }
+  },
+  "$defs": {
+    "syncBarrierDef": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "required_efforts": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "released": { "type": "boolean", "default": false }
+      }
+    },
+    "epicEffortDef": {
+      "type": "object",
+      "required": ["effort_id", "project_slug"],
+      "properties": {
+        "effort_id": { "type": "string" },
+        "project_slug": { "type": "string" },
+        "title": { "type": "string" },
+        "dependency_order": { "type": "integer", "default": 0 },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sync_barrier": { "type": "string" },
+        "status": { "type": "string", "default": "PENDING" }
+      }
+    },
+    "phaseGateDef": {
+      "type": "object",
+      "required": ["phase"],
+      "properties": {
+        "gate_id": { "type": "string" },
+        "phase": { "type": "string" },
+        "status": { "type": "string", "default": "PENDING" },
+        "reviewer": { "type": "string" },
+        "checklist": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["item", "status"],
+            "properties": {
+              "item": { "type": "string" },
+              "status": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -136,12 +136,36 @@ class AuraCodeEngine:
         request: EngineRequest,
         verification: VerificationCommand | None = None,
         budget: RemediationBudget | None = None,
+        *,
+        effort_id: str | None = None,
+        tg_id: str | None = None,
+        black_home: Any | None = None,
+        enforce_black_preflight: bool = True,
+        test_lock_manifest: Any | None = None,
     ) -> AgentLoopResult:
         """Execute an autonomous self-healing agent loop with verification gates."""
         from auracode.engine.agent_loop import AgenticExecutionLoop
 
-        loop = AgenticExecutionLoop(self, journal=self._journal, event_bus=self.event_bus)
-        return await loop.run(request, verification=verification, budget=budget)
+        loop = AgenticExecutionLoop(
+            self,
+            journal=self._journal,
+            event_bus=self.event_bus,
+            effort_id=effort_id,
+            tg_id=tg_id,
+            black_home=black_home,
+            enforce_black_preflight=enforce_black_preflight,
+            test_lock_manifest=test_lock_manifest,
+        )
+        return await loop.run(
+            request,
+            verification=verification,
+            budget=budget,
+            effort_id=effort_id,
+            tg_id=tg_id,
+            black_home=black_home,
+            enforce_black_preflight=enforce_black_preflight,
+            test_lock_manifest=test_lock_manifest,
+        )
 
     async def execute_stream(self, request: EngineRequest) -> AsyncIterator[str]:
         """Stream response tokens for an EngineRequest.

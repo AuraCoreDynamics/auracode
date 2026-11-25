@@ -199,46 +199,89 @@ def poller(ctx: click.Context, preflight_command: str | None) -> None:
 
 
 @main.command()
-@click.option("--port", default=8741, help="Port for Mission Command web UI")
-@click.option("--host", default="0.0.0.0", help="Bind address")
-@click.option("--open-browser", is_flag=True, default=False, help="Open browser on start")
-@click.option("--auth-token", default=None, help="Bearer token required for API and remote UI")
+@click.option("--port", default=8765, help="Port for AuraCode | BLACK Oversight Workbench")
+@click.option("--host", default="127.0.0.1", help="Bind address")
+@click.option("--project", default=None, help="Optional BLACK project slug")
+@click.option(
+    "--root",
+    type=click.Path(file_okay=False, dir_okay=True),
+    default=".",
+    help="Repository root directory",
+)
+@click.option(
+    "--desktop",
+    is_flag=True,
+    default=False,
+    help="Launch native pywebview desktop window",
+)
+@click.option(
+    "--open-browser/--no-browser",
+    default=True,
+    help="Automatically open workbench in browser",
+)
+@click.option("--auth-token", default=None, help="Optional token for legacy Mission Command shim")
+@click.option(
+    "--legacy-mission-deck",
+    is_flag=True,
+    default=False,
+    help="Launch standalone aiohttp /ui shim instead of unified BLACK Oversight Workbench",
+)
 @click.pass_context
 def ui(
     ctx: click.Context,
     port: int,
     host: str,
+    project: str | None,
+    root: str,
+    desktop: bool,
     open_browser: bool,
     auth_token: str | None,
+    legacy_mission_deck: bool,
 ) -> None:
-    """Launch the Mission Command Web Flight Deck (Standalone offline mode)."""
-    try:
-        import aiohttp.web as web  # noqa: F401
-    except ImportError:
-        click.echo(
-            "Error: Mission Command UI requires 'aiohttp'. Install with: pip install auracode[api]"
-        )
-        raise SystemExit(1)
+    """Launch the Unified AuraCode | BLACK Supervisory Oversight Workbench."""
+    if legacy_mission_deck:
+        try:
+            import aiohttp.web as web  # noqa: F401
+        except ImportError:
+            click.echo(
+                "Error: Legacy Mission Command UI requires 'aiohttp'. "
+                "Install with: pip install auracode[api]"
+            )
+            raise SystemExit(1)
 
-    import webbrowser
+        import webbrowser
 
-    from auracode.app import create_application
-    from auracode.shim.server import create_app
+        from auracode.app import create_application
+        from auracode.shim.server import create_app
 
-    engine, _, _, _ = create_application(ctx.obj.get("config_path"))
-    if auth_token:
-        engine.config.auth_token = auth_token
+        engine, _, _, _ = create_application(ctx.obj.get("config_path"))
+        if auth_token:
+            engine.config.auth_token = auth_token
 
-    app = create_app(engine)
-    ui_url = f"http://{host}:{port}/ui"
-    click.echo(f"AuraCode Mission Command running at {ui_url}")
+        app = create_app(engine)
+        ui_url = f"http://{host}:{port}/ui"
+        click.echo(f"AuraCode Legacy Mission Command running at {ui_url}")
 
-    if open_browser:
-        webbrowser.open(ui_url)
+        if open_browser:
+            webbrowser.open(ui_url)
 
-    import aiohttp.web as web
+        import aiohttp.web as web
 
-    web.run_app(app, host=host, port=port)
+        web.run_app(app, host=host, port=port)
+        return
+
+    from pathlib import Path
+
+    from black_framework.ui import serve_ui
+
+    serve_ui(
+        project=project,
+        root=Path(root),
+        port=port,
+        host=host,
+        desktop=desktop,
+        open_browser=open_browser,
+    )
 
 
 @main.group()
