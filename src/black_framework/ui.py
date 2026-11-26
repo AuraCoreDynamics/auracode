@@ -919,7 +919,13 @@ def generate_graph_html(
       </div>
 
       <div class="table-container">
-        <h2 style="font-size: 15px; color: var(--peach); margin-bottom: 12px;">Backlogged Technical Debt Registry</h2>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <h2 style="font-size: 15px; color: var(--peach); margin: 0;">Backlogged Technical Debt Registry</h2>
+          <label style="font-size: 12px; color: var(--subtext); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+            <input type="checkbox" id="backlog-show-resolved" onchange="populateEffortsAndBacklog()" style="cursor: pointer;">
+            Show Resolved
+          </label>
+        </div>
         <table>
           <thead>
             <tr>
@@ -1586,18 +1592,27 @@ def generate_graph_html(
 
       const bgBody = document.getElementById('backlog-table-body');
       if (bgBody) {{
-        if (!backlogData || backlogData.length === 0) {{
-          bgBody.innerHTML = '<tr><td colspan="5" style="color:var(--text-muted);">No open technical debt items. Code and specs are in parity.</td></tr>';
+        const showResolved = document.getElementById('backlog-show-resolved')?.checked || false;
+        const visibleItems = (backlogData || []).filter(b => showResolved || (b.status || '').toUpperCase() !== 'RESOLVED');
+        if (!visibleItems || visibleItems.length === 0) {{
+          const emptyMsg = showResolved
+            ? 'No technical debt items recorded for this project.'
+            : 'No active technical debt items. Code and specs are in parity.';
+          bgBody.innerHTML = `<tr><td colspan="5" style="color:var(--text-muted);">${{emptyMsg}}</td></tr>`;
         }} else {{
-          bgBody.innerHTML = backlogData.map(b => `
+          bgBody.innerHTML = visibleItems.map(b => {{
+            const isResolved = (b.status || '').toUpperCase() === 'RESOLVED';
+            const badgeClass = isResolved ? 'status-closed' : 'status-pending';
+            return `
             <tr>
               <td><code>${{b.item_id}}</code></td>
               <td class="severity-${{b.severity}}">${{(b.severity || '').toUpperCase()}}</td>
               <td>${{b.category}}</td>
               <td><strong>${{b.title}}</strong><br><span style="color:var(--text-muted);font-size:11px;">${{b.description || ''}}</span></td>
-              <td><span class="badge-status status-pending">${{b.status}}</span></td>
+              <td><span class="badge-status ${{badgeClass}}">${{b.status}}</span></td>
             </tr>
-          `).join('');
+          `;
+          }}).join('');
         }}
       }}
     }}
