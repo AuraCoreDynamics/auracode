@@ -400,8 +400,22 @@ def test_unified_workbench_html_openapi_and_ops_endpoints(tmp_path: Path) -> Non
     assert 'id="cluster-focus-select"' in html
     assert 'id="nav-tab-ops"' in html
 
-    for route in ("/api/ops/anomalies", "/api/ops/ingest", "/api/ops/triage", "/api/git/preflight"):
+    for route in (
+        "/api/ops/anomalies",
+        "/api/ops/ingest",
+        "/api/ops/triage",
+        "/api/git/preflight",
+        "/api/effort/create",
+        "/api/epic/create",
+        "/api/epic/add-effort",
+    ):
         assert route in OPENAPI_SPEC["paths"]
+
+    assert 'id="btn-header-new-effort"' in html
+    assert 'id="btn-header-new-epic"' in html
+    assert 'id="modal-new-effort"' in html
+    assert 'id="modal-new-epic"' in html
+    assert 'id="modal-attach-effort"' in html
 
     # Verify auracode ui --help exposes the unified oversight workbench options
     runner = CliRunner()
@@ -459,5 +473,65 @@ def test_unified_workbench_html_openapi_and_ops_endpoints(tmp_path: Path) -> Non
             git_data = json.loads(resp.read().decode("utf-8"))
         assert git_data["conflict_file_count"] == 0
         assert git_data["passed"] is True
+
+        # 5. POST /api/epic/create
+        epic_req = urllib.request.Request(
+            f"{base_url}/api/epic/create",
+            data=json.dumps(
+                {
+                    "slug": "test-epic-creation",
+                    "title": "Test Cross-Project Epic",
+                    "lead_project_slug": "ui-proj",
+                    "charter_md": "Testing epic creation API",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(epic_req, timeout=10) as resp:
+            epic_data = json.loads(resp.read().decode("utf-8"))
+        assert epic_data["status"] == "CREATED"
+        created_epic_id = epic_data["epic"]["epic_id"]
+        assert created_epic_id.startswith("epic_test-epic-creation_")
+
+        # 6. POST /api/effort/create
+        effort_req = urllib.request.Request(
+            f"{base_url}/api/effort/create",
+            data=json.dumps(
+                {
+                    "project_slug": "ui-proj",
+                    "title": "New Testing Effort",
+                    "phase": "co-architect",
+                    "charter_text": "Test effort initialization via API",
+                    "epic_id": created_epic_id,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(effort_req, timeout=10) as resp:
+            effort_data = json.loads(resp.read().decode("utf-8"))
+        assert effort_data["status"] == "CREATED"
+        created_eff_id = effort_data["effort"]["effort_id"]
+
+        # 7. POST /api/epic/add-effort
+        attach_req = urllib.request.Request(
+            f"{base_url}/api/epic/add-effort",
+            data=json.dumps(
+                {
+                    "epic_id": created_epic_id,
+                    "effort_id": created_eff_id,
+                    "project_slug": "ui-proj",
+                    "dependency_order": 1,
+                    "sync_barrier": "sb-test-barrier",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(attach_req, timeout=10) as resp:
+            attach_data = json.loads(resp.read().decode("utf-8"))
+        assert attach_data["status"] == "ATTACHED"
+        assert attach_data["epic_id"] == created_epic_id
     finally:
         server.shutdown()

@@ -759,6 +759,127 @@ def generate_graph_html(
       background: var(--red);
       color: var(--bg-crust);
     }}
+    .btn-primary {{
+      background: var(--blue);
+      color: var(--bg-crust);
+      font-weight: 600;
+      border: 1px solid var(--blue);
+      cursor: pointer;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 12px;
+      transition: opacity 0.15s ease;
+    }}
+    .btn-primary:hover {{
+      opacity: 0.9;
+    }}
+    .btn-secondary {{
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--surface-hover);
+      cursor: pointer;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 12px;
+      transition: background 0.15s ease;
+    }}
+    .btn-secondary:hover {{
+      background: var(--surface-hover);
+    }}
+    /* Modal Dialogs */
+    .modal-overlay {{
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: rgba(0, 0, 0, 0.65);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+      backdrop-filter: blur(2px);
+    }}
+    .modal-overlay.open {{
+      display: flex;
+    }}
+    .modal-card {{
+      background-color: var(--bg-mantle);
+      border: 1px solid var(--surface-hover);
+      border-radius: 10px;
+      width: 520px;
+      max-width: 90vw;
+      box-shadow: 0 16px 32px rgba(0,0,0,0.4);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }}
+    .modal-header {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 20px;
+      background-color: var(--bg-crust);
+      border-bottom: 1px solid var(--surface);
+    }}
+    .modal-header h3 {{
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--peach);
+      margin: 0;
+    }}
+    .modal-close {{
+      background: none;
+      border: none;
+      color: var(--subtext);
+      font-size: 20px;
+      cursor: pointer;
+      line-height: 1;
+    }}
+    .modal-close:hover {{
+      color: var(--text);
+    }}
+    .modal-body {{
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      max-height: 75vh;
+    }}
+    .modal-footer {{
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 12px 20px;
+      background-color: var(--bg-crust);
+      border-top: 1px solid var(--surface);
+    }}
+    .form-group {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .form-group label {{
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--subtext);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }}
+    .form-control {{
+      background-color: var(--bg-crust);
+      border: 1px solid var(--surface);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-family: inherit;
+    }}
+    .form-control:focus {{
+      outline: none;
+      border-color: var(--accent);
+    }}
   </style>
 </head>
 <body>
@@ -788,6 +909,8 @@ def generate_graph_html(
       <button id="nav-tab-epics" class="tab-btn" onclick="switchTab('epics')">Epics & Cross-Project DAG</button>
     </nav>
     <div class="header-actions">
+      <button id="btn-header-new-effort" class="btn btn-primary" onclick="openNewEffortModal()" title="Start a new engineering effort in current project">+ New Effort</button>
+      <button id="btn-header-new-epic" class="btn btn-secondary" onclick="openNewEpicModal()" title="Start a new cross-project epic">+ New Epic</button>
       <button class="btn" onclick="toggleRaw('mermaid')">Raw Mermaid</button>
       <button class="btn" onclick="toggleRaw('cytoscape')">Cytoscape JSON</button>
     </div>
@@ -893,6 +1016,7 @@ def generate_graph_html(
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
           <h2 style="font-size: 15px; color: var(--accent);">Active & Recorded Efforts</h2>
           <div style="display: flex; align-items: center; gap: 8px;">
+            <button id="btn-tab-new-effort" class="btn btn-sm btn-primary" onclick="openNewEffortModal()" title="Start a new engineering effort">+ New Effort</button>
             <select id="effort-filter-status" class="dropdown-select" onchange="filterEffortsByStatus(this.value)">
               <option value="ALL">All Statuses</option>
               <option value="ACTIVE">Active</option>
@@ -1057,7 +1181,10 @@ def generate_graph_html(
 
         <div style="display:grid; grid-template-columns: 360px 1fr; gap: 16px;">
           <div class="panel">
-            <div class="panel-header">Active & Historical Epics</div>
+            <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center;">
+              <span>Active & Historical Epics</span>
+              <button id="btn-tab-new-epic" class="btn btn-sm btn-primary" onclick="openNewEpicModal()" title="Create New Cross-Project Epic">+ New Epic</button>
+            </div>
             <div style="overflow-y:auto; max-height:480px;">
               <table class="data-table">
                 <thead><tr><th>Epic ID</th><th>Status</th><th>Lead</th></tr></thead>
@@ -1146,6 +1273,117 @@ def generate_graph_html(
       </div>
     </section>
   </main>
+
+  <!-- Modal: New Effort -->
+  <div id="modal-new-effort" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Start New Engineering Effort</h3>
+        <button class="modal-close" onclick="closeNewEffortModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="modal-effort-project">Target Project</label>
+          <select id="modal-effort-project" class="form-control"></select>
+        </div>
+        <div class="form-group">
+          <label for="modal-effort-title">Effort Title</label>
+          <input type="text" id="modal-effort-title" class="form-control" placeholder="e.g. Memory Pooling & Buffer Management" />
+        </div>
+        <div class="form-group">
+          <label for="modal-effort-phase">Initial Phase</label>
+          <select id="modal-effort-phase" class="form-control">
+            <option value="co-architect">Co-Architect (Collaborative Framing)</option>
+            <option value="planning">Phase -1 / Planning (AST Recon & Waves)</option>
+            <option value="wave-execution">Wave Execution (Sandboxed Workers)</option>
+            <option value="evaluator">Continuous Ops Evaluator (Runtime Triage)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="modal-effort-epic">Optional Parent Epic</label>
+          <select id="modal-effort-epic" class="form-control">
+            <option value="">None (Standalone Project Effort)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="modal-effort-charter">Charter / Problem Statement</label>
+          <textarea id="modal-effort-charter" class="form-control" rows="3" placeholder="Define the problem, invariants, success criteria, and non-goals..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeNewEffortModal()">Cancel</button>
+        <button id="modal-effort-submit-btn" class="btn btn-primary" onclick="submitNewEffort()">Create Effort</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: New Epic -->
+  <div id="modal-new-epic" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Create Cross-Project Epic</h3>
+        <button class="modal-close" onclick="closeNewEpicModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="modal-epic-slug">Epic Slug / Identifier</label>
+          <input type="text" id="modal-epic-slug" class="form-control" placeholder="e.g. devsecops-continuum-unification" />
+        </div>
+        <div class="form-group">
+          <label for="modal-epic-title">Epic Title</label>
+          <input type="text" id="modal-epic-title" class="form-control" placeholder="e.g. Unified Continuum Across Dev, CI, and Runtime Ops" />
+        </div>
+        <div class="form-group">
+          <label for="modal-epic-lead">Lead Project</label>
+          <select id="modal-epic-lead" class="form-control"></select>
+        </div>
+        <div class="form-group">
+          <label for="modal-epic-charter">Charter Markdown</label>
+          <textarea id="modal-epic-charter" class="form-control" rows="3" placeholder="Cross-repo synchronization goals, member services, sync barriers..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeNewEpicModal()">Cancel</button>
+        <button id="modal-epic-submit-btn" class="btn btn-primary" onclick="submitNewEpic()">Create Epic</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Attach Effort to Epic -->
+  <div id="modal-attach-effort" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Attach Effort to Cross-Project Epic</h3>
+        <button class="modal-close" onclick="closeAttachEffortModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="modal-attach-epic-id">Epic ID</label>
+          <input type="text" id="modal-attach-epic-id" class="form-control" readonly />
+        </div>
+        <div class="form-group">
+          <label for="modal-attach-project">Project</label>
+          <select id="modal-attach-project" class="form-control" onchange="onAttachProjectChanged(this.value)"></select>
+        </div>
+        <div class="form-group">
+          <label for="modal-attach-effort-id">Effort ID</label>
+          <select id="modal-attach-effort-id" class="form-control"></select>
+        </div>
+        <div class="form-group">
+          <label for="modal-attach-order">Dependency Wave Order</label>
+          <input type="number" id="modal-attach-order" class="form-control" value="0" min="0" />
+        </div>
+        <div class="form-group">
+          <label for="modal-attach-barrier">Sync Barrier (Optional)</label>
+          <input type="text" id="modal-attach-barrier" class="form-control" placeholder="e.g. sb-parity-gate" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" onclick="closeAttachEffortModal()">Cancel</button>
+        <button id="modal-attach-submit-btn" class="btn btn-primary" onclick="submitAttachEffort()">Attach Effort</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Raw Output Drawer -->
   <div id="raw-drawer" class="raw-drawer">
@@ -1713,7 +1951,10 @@ def generate_graph_html(
         header.innerHTML = `
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span>Epic Details: ${{epic.title}} (<code>${{epic.epic_id}}</code>)</span>
-            <button class="btn btn-sm" onclick="loadGraphForEpic('${{epic.epic_id}}')" title="Visualize Cross-Project Dependency DAG in Graph Tab">&#128394; View Epic DAG</button>
+            <div style="display:flex; gap:6px;">
+              <button id="btn-epic-attach-effort" class="btn btn-sm btn-primary" onclick="openAttachEffortModal('${{epic.epic_id}}')" title="Attach Effort to this Epic">+ Attach Effort</button>
+              <button class="btn btn-sm" onclick="loadGraphForEpic('${{epic.epic_id}}')" title="Visualize Cross-Project Dependency DAG in Graph Tab">&#128394; View Epic DAG</button>
+            </div>
           </div>
         `;
       }}
@@ -2580,6 +2821,250 @@ def generate_graph_html(
       }}
     }}
 
+    // --- Modals Management: Effort & Epic Creation ---
+    function openNewEffortModal(optEpicId) {{
+      const pSel = document.getElementById('modal-effort-project');
+      if (pSel) {{
+        pSel.innerHTML = '';
+        (projectsData || []).forEach(p => {{
+          const opt = document.createElement('option');
+          opt.value = p.slug;
+          opt.textContent = `${{p.name}} (${{p.slug}})`;
+          if (currentProject !== 'ALL' && p.slug === currentProject) opt.selected = true;
+          pSel.appendChild(opt);
+        }});
+      }}
+      const eSel = document.getElementById('modal-effort-epic');
+      if (eSel) {{
+        eSel.innerHTML = '<option value="">None (Standalone Project Effort)</option>';
+        (epicsData || []).forEach(e => {{
+          const opt = document.createElement('option');
+          opt.value = e.epic_id;
+          opt.textContent = `${{e.title}} (${{e.epic_id}})`;
+          if (optEpicId && e.epic_id === optEpicId) opt.selected = true;
+          eSel.appendChild(opt);
+        }});
+      }}
+      const titleInput = document.getElementById('modal-effort-title');
+      if (titleInput) titleInput.value = '';
+      const charterInput = document.getElementById('modal-effort-charter');
+      if (charterInput) charterInput.value = '';
+      const modal = document.getElementById('modal-new-effort');
+      if (modal) modal.classList.add('open');
+    }}
+
+    function closeNewEffortModal() {{
+      const modal = document.getElementById('modal-new-effort');
+      if (modal) modal.classList.remove('open');
+    }}
+
+    async function submitNewEffort() {{
+      const projectSlug = document.getElementById('modal-effort-project')?.value || '';
+      const title = document.getElementById('modal-effort-title')?.value.trim() || '';
+      const phase = document.getElementById('modal-effort-phase')?.value || 'co-architect';
+      const epicId = document.getElementById('modal-effort-epic')?.value || '';
+      const charterText = document.getElementById('modal-effort-charter')?.value.trim() || '';
+
+      if (!title) {{
+        alert('Effort title is required.');
+        return;
+      }}
+      if (!projectSlug) {{
+        alert('A project must be selected.');
+        return;
+      }}
+
+      try {{
+        const resp = await fetch('/api/effort/create', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            project_slug: projectSlug,
+            title: title,
+            phase: phase,
+            epic_id: epicId,
+            charter_text: charterText
+          }})
+        }});
+        if (!resp.ok) {{
+          const err = await resp.json();
+          alert('Failed to create effort: ' + (err.error || resp.statusText));
+          return;
+        }}
+        const resData = await resp.json();
+        closeNewEffortModal();
+
+        const effResp = await fetch('/api/efforts');
+        if (effResp.ok) {{
+          effortsData = await effResp.json();
+        }}
+        populateEffortsAndBacklog();
+        if (resData.effort && resData.effort.effort_id) {{
+          selectEffort(resData.effort.effort_id);
+        }}
+        switchTab('efforts');
+      }} catch (err) {{
+        alert('Network or server error creating effort: ' + err);
+      }}
+    }}
+
+    function openNewEpicModal() {{
+      const lSel = document.getElementById('modal-epic-lead');
+      if (lSel) {{
+        lSel.innerHTML = '';
+        (projectsData || []).forEach(p => {{
+          const opt = document.createElement('option');
+          opt.value = p.slug;
+          opt.textContent = `${{p.name}} (${{p.slug}})`;
+          if (currentProject !== 'ALL' && p.slug === currentProject) opt.selected = true;
+          lSel.appendChild(opt);
+        }});
+      }}
+      const slugInput = document.getElementById('modal-epic-slug');
+      if (slugInput) slugInput.value = '';
+      const titleInput = document.getElementById('modal-epic-title');
+      if (titleInput) titleInput.value = '';
+      const charterInput = document.getElementById('modal-epic-charter');
+      if (charterInput) charterInput.value = '';
+      const modal = document.getElementById('modal-new-epic');
+      if (modal) modal.classList.add('open');
+    }}
+
+    function closeNewEpicModal() {{
+      const modal = document.getElementById('modal-new-epic');
+      if (modal) modal.classList.remove('open');
+    }}
+
+    async function submitNewEpic() {{
+      const slug = document.getElementById('modal-epic-slug')?.value.trim() || '';
+      const title = document.getElementById('modal-epic-title')?.value.trim() || '';
+      const lead = document.getElementById('modal-epic-lead')?.value || '';
+      const charterMd = document.getElementById('modal-epic-charter')?.value.trim() || '';
+
+      if (!slug || !title) {{
+        alert('Epic identifier (slug) and title are required.');
+        return;
+      }}
+
+      try {{
+        const resp = await fetch('/api/epic/create', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            slug: slug,
+            title: title,
+            lead_project_slug: lead,
+            charter_md: charterMd
+          }})
+        }});
+        if (!resp.ok) {{
+          const err = await resp.json();
+          alert('Failed to create epic: ' + (err.error || resp.statusText));
+          return;
+        }}
+        const resData = await resp.json();
+        closeNewEpicModal();
+
+        const epicsResp = await fetch('/api/epics');
+        if (epicsResp.ok) {{
+          epicsData = await epicsResp.json();
+        }}
+        populateEpics();
+        if (resData.epic && resData.epic.epic_id) {{
+          selectEpic(resData.epic.epic_id);
+        }}
+        switchTab('epics');
+      }} catch (err) {{
+        alert('Network or server error creating epic: ' + err);
+      }}
+    }}
+
+    function openAttachEffortModal(epicId) {{
+      const targetEpic = epicId || selectedEpicId;
+      const epicInput = document.getElementById('modal-attach-epic-id');
+      if (epicInput) epicInput.value = targetEpic || '';
+
+      const pSel = document.getElementById('modal-attach-project');
+      if (pSel) {{
+        pSel.innerHTML = '';
+        (projectsData || []).forEach(p => {{
+          const opt = document.createElement('option');
+          opt.value = p.slug;
+          opt.textContent = `${{p.name}} (${{p.slug}})`;
+          pSel.appendChild(opt);
+        }});
+        if (projectsData && projectsData.length > 0) {{
+          onAttachProjectChanged(projectsData[0].slug);
+        }}
+      }}
+
+      const modal = document.getElementById('modal-attach-effort');
+      if (modal) modal.classList.add('open');
+    }}
+
+    function onAttachProjectChanged(projectSlug) {{
+      const effSel = document.getElementById('modal-attach-effort-id');
+      if (!effSel) return;
+      effSel.innerHTML = '';
+      const filtered = (effortsData || []).filter(e => !projectSlug || e.project_slug === projectSlug);
+      if (filtered.length === 0) {{
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No efforts found for this project';
+        effSel.appendChild(opt);
+      }} else {{
+        filtered.forEach(e => {{
+          const opt = document.createElement('option');
+          opt.value = e.effort_id;
+          opt.textContent = `${{e.title}} (${{e.effort_id}})`;
+          effSel.appendChild(opt);
+        }});
+      }}
+    }}
+
+    function closeAttachEffortModal() {{
+      const modal = document.getElementById('modal-attach-effort');
+      if (modal) modal.classList.remove('open');
+    }}
+
+    async function submitAttachEffort() {{
+      const epicId = document.getElementById('modal-attach-epic-id')?.value.trim() || '';
+      const projectSlug = document.getElementById('modal-attach-project')?.value || '';
+      const effortId = document.getElementById('modal-attach-effort-id')?.value || '';
+      const order = parseInt(document.getElementById('modal-attach-order')?.value || '0', 10);
+      const barrier = document.getElementById('modal-attach-barrier')?.value.trim() || '';
+
+      if (!epicId || !projectSlug || !effortId) {{
+        alert('Epic ID, project, and effort must be selected.');
+        return;
+      }}
+
+      try {{
+        const resp = await fetch('/api/epic/add-effort', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            epic_id: epicId,
+            project_slug: projectSlug,
+            effort_id: effortId,
+            dependency_order: order,
+            sync_barrier: barrier || null
+          }})
+        }});
+        if (!resp.ok) {{
+          const err = await resp.json();
+          alert('Failed to attach effort: ' + (err.error || resp.statusText));
+          return;
+        }}
+        closeAttachEffortModal();
+        if (selectedEpicId) {{
+          selectEpic(selectedEpicId);
+        }}
+      }} catch (err) {{
+        alert('Network or server error attaching effort: ' + err);
+      }}
+    }}
+
     window.addEventListener('DOMContentLoaded', () => {{
       populateProjects();
       initGraphData();
@@ -2949,6 +3434,90 @@ OPENAPI_SPEC: dict[str, Any] = {
                     {"name": "no_preflight", "in": "query", "schema": {"type": "boolean"}},
                 ],
                 "responses": {"200": {"description": "Git preflight and conflict scan report"}},
+            }
+        },
+        "/api/effort/create": {
+            "post": {
+                "summary": "Create and initialize a new engineering effort",
+                "description": "Initializes a deterministic effort within a project, binds initial phase, charter text, and optional parent epic.",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["project_slug", "title"],
+                                "properties": {
+                                    "project_slug": {"type": "string"},
+                                    "title": {"type": "string"},
+                                    "phase": {"type": "string", "default": "co-architect"},
+                                    "charter_text": {"type": "string"},
+                                    "epic_id": {"type": "string"},
+                                    "effort_id": {"type": "string"},
+                                },
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "201": {"description": "Effort successfully initialized."},
+                    "400": {"description": "Missing project_slug or title."},
+                },
+            }
+        },
+        "/api/epic/create": {
+            "post": {
+                "summary": "Create a new cross-project epic",
+                "description": "Initializes a cross-repo epic orchestrating member projects and shared sync barriers.",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["slug", "title"],
+                                "properties": {
+                                    "slug": {"type": "string"},
+                                    "title": {"type": "string"},
+                                    "lead_project_slug": {"type": "string"},
+                                    "charter_md": {"type": "string"},
+                                },
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "201": {"description": "Cross-project epic created."},
+                    "400": {"description": "Missing slug or title."},
+                },
+            }
+        },
+        "/api/epic/add-effort": {
+            "post": {
+                "summary": "Attach member effort to cross-project epic",
+                "description": "Links an existing effort to an epic with assigned DAG wave dependency order and sync barrier.",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": ["epic_id", "effort_id", "project_slug"],
+                                "properties": {
+                                    "epic_id": {"type": "string"},
+                                    "effort_id": {"type": "string"},
+                                    "project_slug": {"type": "string"},
+                                    "dependency_order": {"type": "integer", "default": 0},
+                                    "sync_barrier": {"type": "string"},
+                                },
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {"description": "Effort attached to epic."},
+                    "400": {"description": "Missing required fields."},
+                },
             }
         },
         "/openapi.json": {
@@ -3399,6 +3968,125 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, 404)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, 400)
+
+        elif parsed.path in ("/api/effort/create", "/api/efforts/create"):
+            project_slug = str(payload.get("project_slug") or payload.get("project") or "").strip()
+            title = str(payload.get("title") or "").strip()
+            phase = str(payload.get("phase") or "co-architect").strip() or "co-architect"
+            charter_text = str(payload.get("charter_text") or "").strip()
+            epic_id = str(payload.get("epic_id") or "").strip()
+            effort_id = payload.get("effort_id") or None
+            repos = payload.get("repos") or None
+
+            if not project_slug or not title:
+                self._send_json({"error": "Fields 'project_slug' and 'title' are required"}, 400)
+                return
+
+            if self.store:
+                try:
+                    eff = self.store.init_effort(
+                        project_slug=project_slug,
+                        title=title,
+                        effort_id=effort_id,
+                        charter_text=charter_text,
+                        phase=phase,
+                        repos=repos,
+                    )
+                    if epic_id:
+                        try:
+                            self.store.add_effort_to_epic(
+                                epic_id=epic_id,
+                                effort_id=eff.get("effort_id", ""),
+                                project_slug=project_slug,
+                            )
+                        except Exception:
+                            pass
+                    self._send_json({"status": "CREATED", "effort": eff}, 201)
+                    return
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, 500)
+                    return
+            self._send_json(
+                {
+                    "status": "CREATED",
+                    "effort": {
+                        "effort_id": effort_id or "eff-mock",
+                        "title": title,
+                        "project_slug": project_slug,
+                    },
+                },
+                201,
+            )
+
+        elif parsed.path in ("/api/epic/create", "/api/epics/create"):
+            slug = str(payload.get("slug") or "").strip()
+            title = str(payload.get("title") or "").strip()
+            lead_project_slug = payload.get("lead_project_slug") or payload.get("lead") or None
+            charter_md = str(payload.get("charter_md") or "").strip()
+            manifest = payload.get("manifest") or None
+
+            if not slug or not title:
+                self._send_json({"error": "Fields 'slug' and 'title' are required"}, 400)
+                return
+
+            if self.store:
+                try:
+                    epic = self.store.create_epic(
+                        slug=slug,
+                        title=title,
+                        lead_project_slug=lead_project_slug,
+                        charter_md=charter_md,
+                        manifest=manifest,
+                    )
+                    self._send_json({"status": "CREATED", "epic": epic}, 201)
+                    return
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, 500)
+                    return
+            self._send_json(
+                {
+                    "status": "CREATED",
+                    "epic": {"epic_id": f"epic_{slug}", "title": title, "slug": slug},
+                },
+                201,
+            )
+
+        elif parsed.path in ("/api/epic/add-effort", "/api/epics/add-effort"):
+            epic_id = str(payload.get("epic_id") or "").strip()
+            effort_id = str(payload.get("effort_id") or "").strip()
+            project_slug = str(payload.get("project_slug") or "").strip()
+            dependency_order = int(payload.get("dependency_order", 0) or 0)
+            sync_barrier = payload.get("sync_barrier") or None
+
+            if not epic_id or not effort_id or not project_slug:
+                self._send_json(
+                    {"error": "Fields 'epic_id', 'effort_id', and 'project_slug' are required"}, 400
+                )
+                return
+
+            if self.store:
+                try:
+                    self.store.add_effort_to_epic(
+                        epic_id=epic_id,
+                        effort_id=effort_id,
+                        project_slug=project_slug,
+                        dependency_order=dependency_order,
+                        sync_barrier=sync_barrier,
+                    )
+                    self._send_json(
+                        {"status": "ATTACHED", "epic_id": epic_id, "effort_id": effort_id}, 200
+                    )
+                    return
+                except KeyError as exc:
+                    self._send_json({"error": str(exc)}, 404)
+                    return
+                except Exception as exc:
+                    self._send_json({"error": str(exc)}, 500)
+                    return
+            self._send_json(
+                {"status": "ATTACHED", "epic_id": epic_id, "effort_id": effort_id},
+                200,
+            )
 
         else:
             self.send_error(404, "Not Found")

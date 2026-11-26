@@ -281,3 +281,62 @@ def test_ops_and_bug_triage_tab_interactive(browser_driver, seeded_workbench_ser
     WebDriverWait(browser_driver, 5).until(
         lambda d: "Processed" in d.find_element(By.ID, "ops-ingest-feedback").text
     )
+
+
+def test_gui_create_effort_and_epic_modals(browser_driver, seeded_workbench_server):
+    """Verify interactive modal dialogs for creating new engineering efforts and cross-project epics."""
+    url = seeded_workbench_server["base_url"]
+    browser_driver.get(url)
+
+    # 1. Open New Effort modal via header action button
+    btn_effort = browser_driver.find_element(By.ID, "btn-header-new-effort")
+    browser_driver.execute_script("arguments[0].click();", btn_effort)
+
+    modal_effort = browser_driver.find_element(By.ID, "modal-new-effort")
+    WebDriverWait(browser_driver, 5).until(lambda d: "open" in modal_effort.get_attribute("class"))
+
+    # Fill Effort Title
+    effort_title_input = browser_driver.find_element(By.ID, "modal-effort-title")
+    effort_title_input.clear()
+    effort_title_input.send_keys("Autonomous Memory Management")
+
+    # Submit Effort
+    submit_effort_btn = browser_driver.find_element(By.ID, "modal-effort-submit-btn")
+    browser_driver.execute_script("arguments[0].click();", submit_effort_btn)
+
+    # Modal should close and efforts table should display the newly created effort
+    WebDriverWait(browser_driver, 5).until(
+        lambda d: "open" not in modal_effort.get_attribute("class")
+    )
+    WebDriverWait(browser_driver, 5).until(
+        lambda d: "Autonomous Memory Management" in d.find_element(By.ID, "efforts-table-body").text
+    )
+
+    # 2. Open New Epic modal via header action button
+    btn_epic = browser_driver.find_element(By.ID, "btn-header-new-epic")
+    browser_driver.execute_script("arguments[0].click();", btn_epic)
+
+    modal_epic = browser_driver.find_element(By.ID, "modal-new-epic")
+    WebDriverWait(browser_driver, 5).until(lambda d: "open" in modal_epic.get_attribute("class"))
+
+    # Fill Epic Slug and Title
+    epic_slug_input = browser_driver.find_element(By.ID, "modal-epic-slug")
+    epic_slug_input.clear()
+    epic_slug_input.send_keys("cross-mesh-telemetry")
+
+    epic_title_input = browser_driver.find_element(By.ID, "modal-epic-title")
+    epic_title_input.clear()
+    epic_title_input.send_keys("Cross-Mesh Unified Telemetry Fabric")
+
+    # Submit Epic
+    submit_epic_btn = browser_driver.find_element(By.ID, "modal-epic-submit-btn")
+    browser_driver.execute_script("arguments[0].click();", submit_epic_btn)
+
+    # Modal should close and epics table should display the newly created epic
+    WebDriverWait(browser_driver, 5).until(
+        lambda d: "open" not in modal_epic.get_attribute("class")
+    )
+    WebDriverWait(browser_driver, 5).until(
+        lambda d: "Cross-Mesh Unified Telemetry Fabric"
+        in d.find_element(By.ID, "epics-table-body").text
+    )
