@@ -16,7 +16,21 @@
     ws: null,
     wsReconnectAttempts: 0,
     reconnectTimer: null,
+    authToken:
+      new URLSearchParams(window.location.search).get("token") ||
+      (window.localStorage ? window.localStorage.getItem("auracode_token") : null) ||
+      "",
   };
+
+  function apiFetch(url, options) {
+    var opts = Object.assign({}, options || {});
+    var headers = Object.assign({}, opts.headers || {});
+    if (state.authToken && !headers.Authorization) {
+      headers.Authorization = "Bearer " + state.authToken;
+    }
+    opts.headers = headers;
+    return fetch(url, opts);
+  }
 
   // DOM Elements
   const elements = {
@@ -109,6 +123,9 @@
 
     var protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     var wsUrl = protocol + "//" + window.location.host + "/api/events";
+    if (state.authToken) {
+      wsUrl += "?token=" + encodeURIComponent(state.authToken);
+    }
 
     updateWsStatus(false, "CONNECTING");
     try {
@@ -248,7 +265,7 @@
   // --- REST Operations ---
   async function loadFleetWorkspaces() {
     try {
-      var res = await fetch("/api/fleet/workspaces");
+      var res = await apiFetch("/api/fleet/workspaces");
       if (!res.ok) return;
       var data = await res.json();
       state.workspaces = data.workspaces || [];
@@ -343,11 +360,20 @@
       });
     });
 
+    elements.fleetCardGrid.querySelectorAll(".btn-poll-repo").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        var repo = btn.getAttribute("data-repo") || "workspace";
+        await loadFleetWorkspaces();
+        await loadConflicts();
+        showToast("Polled sync status for " + repo, "info");
+      });
+    });
+
     elements.fleetCardGrid.querySelectorAll(".btn-remove-ws").forEach(function (btn) {
       btn.addEventListener("click", async function () {
         var p = btn.getAttribute("data-path");
         try {
-          var res = await fetch("/api/fleet/workspaces", {
+          var res = await apiFetch("/api/fleet/workspaces", {
             method: "DELETE",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ path: p }),
@@ -363,14 +389,14 @@
     });
 
     elements.statDirty.textContent = dirtyCount;
-    elements.statConflictCount.textContent = totalConflicts;
+    elements.statConflicts.textContent = totalConflicts;
     elements.statBranches.textContent = Array.from(branches).join(", ") || "-";
   }
 
   async function loadConflicts() {
     try {
       var targetWs = state.activeWorkspace || ".";
-      var res = await fetch("/api/fleet/conflicts?workspace=" + encodeURIComponent(targetWs));
+      var res = await apiFetch("/api/fleet/conflicts?workspace=" + encodeURIComponent(targetWs));
       if (!res.ok) return;
 
       var data = await res.json();
@@ -441,10 +467,10 @@
     showToast("Synthesizing merge resolution for " + (state.selectedConflictFile.relative_file || targetPath) + "...", "info");
 
     try {
-      var res = await fetch("/api/fleet/conflicts", {
+      var res = await apiFetch("/api/fleet/conflicts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file: targetPath }),
+        body: JSON.stringify({ file: targetPath, workspace: state.activeWorkspace || "." }),
       });
       var data = await res.json();
       if (data.success) {
@@ -461,10 +487,10 @@
   async function resolveAllConflicts() {
     showToast("Synthesizing merge resolution for all conflicted files...", "info");
     try {
-      var res = await fetch("/api/fleet/conflicts", {
+      var res = await apiFetch("/api/fleet/conflicts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ all: true }),
+        body: JSON.stringify({ all: true, workspace: state.activeWorkspace || "." }),
       });
       var data = await res.json();
       if (data.success) {
@@ -484,7 +510,7 @@
     }
 
     try {
-      var res = await fetch("/api/fleet/rollback", {
+      var res = await apiFetch("/api/fleet/rollback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -545,7 +571,7 @@
           return;
         }
         try {
-          var res = await fetch("/api/fleet/workspaces", {
+          var res = await apiFetch("/api/fleet/workspaces", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ path: val }),

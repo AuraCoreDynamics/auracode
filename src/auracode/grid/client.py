@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import uuid
 from typing import Any
@@ -213,7 +215,7 @@ class GridDelegateBackend(BaseRouterBackend):
         try:
             status = await self._call_health_check()
             return status.healthy
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("grid.client.health_check_error", exc_info=True)
             logger.debug("Grid health check failed", exc_info=True)
             return False
@@ -221,9 +223,27 @@ class GridDelegateBackend(BaseRouterBackend):
     def close(self) -> None:
         """Close the underlying gRPC channel."""
         if self._channel is not None:
-            self._channel.close()
+            ch = self._channel
             self._channel = None
             self._stub = None
+            res = ch.close()
+            if inspect.isawaitable(res):
+                try:
+                    loop = asyncio.get_running_loop()
+                    task = loop.create_task(res)
+                    task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                except RuntimeError:
+                    asyncio.run(res)
+
+    async def aclose(self) -> None:
+        """Asynchronously close the underlying gRPC channel."""
+        if self._channel is not None:
+            ch = self._channel
+            self._channel = None
+            self._stub = None
+            res = ch.close()
+            if inspect.isawaitable(res):
+                await res
 
     # ------------------------------------------------------------------
     # Internal RPC helpers — thin wrappers that are easy to mock

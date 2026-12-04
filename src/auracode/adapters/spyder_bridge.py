@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import webbrowser
@@ -22,18 +23,22 @@ from auracode.engine.repo_map import RepoMapBuilder
 logger = logging.getLogger(__name__)
 
 
+def _default_url(env_var: str, port: int) -> str:
+    return os.environ.get(env_var, f"http://127.0.0.1:{port}").rstrip("/")
+
+
 class SpyderAuraCodeBridge:
     """Core companion engine for Spyder and scientific Python IDE workflows."""
 
     def __init__(
         self,
         workspace_root: Path | str = ".",
-        auracode_url: str = "http://127.0.0.1:8741",
-        grid_url: str = "http://127.0.0.1:7077",
+        auracode_url: str | None = None,
+        grid_url: str | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
-        self.auracode_url = auracode_url.rstrip("/")
-        self.grid_url = grid_url.rstrip("/")
+        self.auracode_url = (auracode_url or _default_url("AURACODE_URL", 8741)).rstrip("/")
+        self.grid_url = (grid_url or _default_url("AURAGRID_URL", 7077)).rstrip("/")
 
     def launch_ui(self, host: str = "127.0.0.1", port: int = 8741) -> str:
         """Open the Mission Command operations deck in the default web browser."""
@@ -48,14 +53,30 @@ class SpyderAuraCodeBridge:
 
     def verify(
         self,
-        command: str = "pytest",
+        command: str | list[str] = "pytest",
         timeout: int = 60,
     ) -> dict[str, int | str | bool]:
         """Run an interactive verification test suite and capture outcome."""
         try:
+            raw_tokens = (
+                shlex.split(command, posix=(os.name != "nt"))
+                if isinstance(command, str)
+                else list(command)
+            )
+            args = [
+                tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+                for tok in raw_tokens
+            ]
+            if not args:
+                return {
+                    "success": False,
+                    "exit_code": 2,
+                    "stdout": "",
+                    "stderr": "Empty verification command",
+                }
             res = subprocess.run(
-                command,
-                shell=True,
+                args,
+                shell=False,
                 cwd=str(self.workspace_root),
                 capture_output=True,
                 text=True,
@@ -81,7 +102,10 @@ class SpyderAuraCodeBridge:
             from auraseed.mvenv.manager import MvenvManager
 
             manager = MvenvManager()
-            records = manager.catalog.list_records()
+            if hasattr(manager, "discover_venvs"):
+                records = manager.discover_venvs(include_registry=True)
+            else:
+                records = manager.catalog.list_records()
             return [
                 {
                     "name": r.name,
@@ -97,12 +121,18 @@ class SpyderAuraCodeBridge:
             logger.debug(f"AuraSeed MvenvManager not loaded: {exc}")
 
         # Fallback inspection of standard AuraSeed mvenv storage roots
+        local_app = os.environ.get("LOCALAPPDATA")
+        grid_data = os.environ.get("AURAGRID_DATA_DIR")
         roots = [
             os.environ.get("AURASEED_MVENV_ROOT"),
             os.environ.get("AURAGRID_MVENV_ROOT"),
-            Path.home() / ".auraseed" / "mvenv",
+            os.environ.get("AURA_MVENV_ROOT"),
+            (Path(grid_data) / "mvenvs") if grid_data else None,
+            (Path(local_app) / "AuraGrid" / "mvenvs") if local_app else None,
+            Path.home() / ".auraseed" / "mvenvs",
         ]
         results: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
         for root in roots:
             if not root:
                 continue
@@ -110,7 +140,7 @@ class SpyderAuraCodeBridge:
             if not p.is_dir():
                 continue
             for entry in p.iterdir():
-                if entry.is_dir():
+                if entry.is_dir() and str(entry.resolve()) not in seen_paths:
                     meta = entry / ".mvenv.json"
                     py_exe = (
                         entry
@@ -118,23 +148,34 @@ class SpyderAuraCodeBridge:
                         / ("python.exe" if os.name == "nt" else "python")
                     )
                     if py_exe.exists():
+                        seen_paths.add(str(entry.resolve()))
                         name = entry.name
                         py_ver = "unknown"
+                        pkg_count = 0
+                        size_b = 0
                         if meta.exists():
                             try:
                                 d = json.loads(meta.read_text(encoding="utf-8"))
                                 name = d.get("name", entry.name)
-                                py_ver = d.get("python_version", "unknown")
-                            except Exception:
-                                pass
+                                py_ver = (
+                                    d.get("pythonVersion") or d.get("python_version") or "unknown"
+                                )
+                                pkgs = d.get("packages")
+                                if isinstance(pkgs, list):
+                                    pkg_count = len(pkgs)
+                                elif isinstance(d.get("package_count"), int):
+                                    pkg_count = int(d["package_count"])
+                                size_b = int(d.get("sizeBytes") or d.get("size_bytes") or 0)
+                            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                                logger.debug("Failed reading %s: %s", meta, exc)
                         results.append(
                             {
                                 "name": name,
                                 "path": str(entry),
                                 "python_path": str(py_exe),
                                 "python_version": py_ver,
-                                "packages_count": 0,
-                                "size_bytes": 0,
+                                "packages_count": pkg_count,
+                                "size_bytes": size_b,
                             }
                         )
         return results
@@ -383,7 +424,7 @@ try:
 
         @on_plugin_available(plugin=Plugins.Preferences)
         def on_preferences_available(self):
-            pass
+            logger.debug("Spyder Preferences plugin became available for AuraCode")
 
         def check_compatibility(self):
             return True, ""

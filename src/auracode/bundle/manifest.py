@@ -53,7 +53,7 @@ class ServiceSpec(BaseModel):
 class AppManifest(BaseModel):
     """Root application governance manifest schema (app.manifest.json)."""
 
-    model_config = ConfigDict(frozen=True, populate_by_name=True)
+    model_config = ConfigDict(frozen=True, populate_by_name=True, extra="allow")
 
     schema_version: str = Field(default="1.0", alias="schemaVersion")
     app_id: str = Field(alias="appId")
@@ -61,6 +61,10 @@ class AppManifest(BaseModel):
     version: str
     description: str = ""
     author: str = ""
+    website_url: str | None = Field(default=None, alias="websiteUrl")
+    repository_url: str | None = Field(default=None, alias="repositoryUrl")
+    gui_entry_points: list[dict[str, Any]] = Field(default_factory=list, alias="guiEntryPoints")
+    distribution: dict[str, Any] | None = None
     installer: InstallerSpec | None = None
     startup: StartupSpec | None = None
     services: dict[str, ServiceSpec] | list[dict[str, Any]] = Field(default_factory=dict)
@@ -118,6 +122,16 @@ class ManifestValidator:
                     errors.append(
                         f"services[{svc_name}].path must be a safe relative path: {svc_spec.path!r}"
                     )
+        elif isinstance(manifest.services, list):
+            for idx, svc in enumerate(manifest.services):
+                py_cfg = svc.get("pythonConfig") if isinstance(svc, dict) else None
+                if isinstance(py_cfg, dict) and py_cfg.get("scriptPath"):
+                    sp = str(py_cfg["scriptPath"])
+                    if not cls._is_safe_relative_path(sp):
+                        errors.append(
+                            f"services[{idx}].pythonConfig.scriptPath "
+                            f"must be a safe relative path: {sp!r}"
+                        )
 
         # Verify governance parameters
         if manifest.cell_governance.min_ram_mb < 64:

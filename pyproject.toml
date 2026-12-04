@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auracode"
-version = "1.0.0"
+version = "1.1.0"
 description = "Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts"
 readme = "README.md"
 license = { text = "MIT" }
@@ -36,6 +36,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development",
     "Topic :: Software Development :: Code Generators",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
@@ -47,6 +48,7 @@ dependencies = [
     "structlog",
     "PyYAML>=6.0",
     "rich>=13.0",
+    "httpx>=0.25",
 ]
 
 [project.optional-dependencies]
@@ -68,6 +70,7 @@ dev = [
     "ruff",
     "pre-commit",
     "httpx",
+    "pip-audit>=2.7.0",
     "auracode[all]",
 ]
 
@@ -85,7 +88,7 @@ black = "black_framework.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-auracode = ["py.typed", "assets/*.gguf", "ci/*.json"]
+auracode = ["py.typed", "assets/*.gguf", "assets/ui/*", "ci/*.json", "grid/proto/*.proto"]
 black_framework = ["framework_registry.yaml", "schemas/*.json", "packs/*.md"]
 
 [tool.pytest.ini_options]

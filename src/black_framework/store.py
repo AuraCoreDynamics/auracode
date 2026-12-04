@@ -358,7 +358,6 @@ class BlackStore:
         try:
             conn.execute("PRAGMA busy_timeout = 5000")
             conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute(f"PRAGMA journal_mode = {self.journal_mode}")
             if write:
                 conn.execute("BEGIN IMMEDIATE")
             yield conn
@@ -376,6 +375,7 @@ class BlackStore:
 
     def _init_db(self) -> None:
         with self._connect(write=False) as conn:
+            conn.execute(f"PRAGMA journal_mode = {self.journal_mode}")
             conn.executescript(_SCHEMA_SQL)
 
     def _append_event(
@@ -559,6 +559,12 @@ class BlackStore:
 
             cur = conn.execute("DELETE FROM ops_anomalies WHERE project_slug = ?", (slug,))
             counts["ops_anomalies"] = cur.rowcount
+
+            cur = conn.execute(
+                "DELETE FROM events WHERE effort_id IN (?, ?)",
+                (f"_project:{slug}", f"_project:{proj_id}"),
+            )
+            counts["events"] = counts.get("events", 0) + cur.rowcount
 
             cur = conn.execute("DELETE FROM efforts WHERE project_id = ?", (proj_id,))
             counts["efforts"] = cur.rowcount
@@ -2240,15 +2246,16 @@ class BlackStore:
 
     def get_epic(self, epic_id_or_slug: str) -> dict[str, Any] | None:
         """Fetch epic by ID or slug."""
+        e_slug = _slugify(epic_id_or_slug)
         with self._connect(write=False) as conn:
             row = conn.execute(
                 """
                 SELECT e.*, p.slug AS lead_project_slug, p.name AS lead_project_name
                 FROM epics e
                 LEFT JOIN projects p ON e.lead_project_id = p.project_id
-                WHERE e.epic_id = ? OR e.slug = ?
+                WHERE e.epic_id = ? OR e.slug = ? OR e.slug = ?
                 """,
-                (epic_id_or_slug, epic_id_or_slug),
+                (epic_id_or_slug, epic_id_or_slug, e_slug),
             ).fetchone()
             if not row:
                 return None

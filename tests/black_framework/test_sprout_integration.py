@@ -34,7 +34,7 @@ def test_manifest_validation(repo_root: Path):
     assert valid, f"Manifest validation failed: {errors}"
     assert data["appId"] == "auracode"
     assert data["appId"] == SPROUT_APP_ID
-    assert data["version"] == "1.0.0"
+    assert data["version"] == "1.1.0"
     assert len(data["services"]) >= 1
     assert data["services"][0]["masId"] == "auracode-workbench"
     assert data["services"][0]["mode"] == "LocalOnly"
@@ -73,10 +73,10 @@ def test_package_black_deterministic(repo_root: Path, tmp_path: Path):
 
     assert result["appId"] == "auracode"
     assert result["appId"] == SPROUT_APP_ID
-    assert result["version"] == "1.0.0"
+    assert result["version"] == "1.1.0"
     pkg_path = Path(result["packagePath"])
     assert pkg_path.is_file()
-    assert pkg_path.name in ("auracode-1.0.0.apkg", "auracode-1.0.0.zip")
+    assert pkg_path.name in ("auracode-1.1.0.apkg", "auracode-1.1.0.zip")
     assert result["sizeBytes"] > 0
     assert len(result["sha256"]) == 64
 

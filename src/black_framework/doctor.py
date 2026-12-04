@@ -56,6 +56,7 @@ def run_doctor(
             db_detail += " (directory missing)"
 
     if db_path.is_file():
+        conn = None
         try:
             conn = sqlite3.connect(str(db_path))
             cur = conn.cursor()
@@ -63,7 +64,6 @@ def run_doctor(
             row = cur.fetchone()
             cur.execute("PRAGMA journal_mode")
             j_mode = cur.fetchone()[0]
-            conn.close()
             if row and row[0] == "ok":
                 db_detail += f" — SQLite integrity OK (journal_mode={j_mode})"
             else:
@@ -72,6 +72,9 @@ def run_doctor(
         except (sqlite3.Error, OSError) as exc:
             store_ok = False
             db_detail += f" — SQLite error: {exc}"
+        finally:
+            if conn is not None:
+                conn.close()
     else:
         # Initialize store if repair is requested or note ready for init
         if repair:
@@ -140,7 +143,8 @@ def run_doctor(
     reg_detail = "Schemas and profile definitions loaded"
     try:
         reg = load_registry()
-        profiles_count = len(reg.get("profiles", {}))
+        profiles = reg.get("profiles", [])
+        profiles_count = len(profiles) if isinstance(profiles, list | dict) else 0
         reg_detail += f" ({profiles_count} profiles active)"
     except (OSError, ValueError, KeyError) as exc:
         registry_ok = False
@@ -204,6 +208,27 @@ def run_doctor(
             "disparities_count": disp_cnt,
         }
     )
+
+    # 8. Cross-Cutting Dependency & CVE Hygiene (KI-002)
+    from black_framework.security_scan import run_cve_scan
+
+    cve_code, cve_rep = run_cve_scan(repo_root, offline=True)
+    cve_ok = cve_code == 0
+    ecosystems_str = ", ".join(cve_rep["ecosystems_detected"]) or "none"
+    ci_note = "CI CVE step active" if cve_rep["ci_cve_step_present"] else "no CI CVE step detected"
+    cve_detail = (
+        f"ecosystems=[{ecosystems_str}], deps={cve_rep['dependencies_count']}, "
+        f"vulns={len(cve_rep['vulnerabilities'])}, {ci_note}"
+    )
+    checks.append(
+        {
+            "name": "Dependency & CVE Hygiene",
+            "ok": cve_ok,
+            "detail": cve_detail,
+        }
+    )
+    if not cve_ok:
+        overall_ok = False
 
     summary = "ALL SYSTEMS NOMINAL" if overall_ok else "ISSUES DETECTED"
     code = 0 if overall_ok else 1

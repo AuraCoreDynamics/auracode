@@ -241,7 +241,7 @@ class AuraCodeConsole:
         """Print a response, rendering markdown if rich is available."""
         try:
             self.rich.print(Markdown(text))
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("repl.console._print_output_error", exc_info=True)
             self.rich.print(text)
 
@@ -302,16 +302,35 @@ class AuraCodeConsole:
         intent = self._detect_intent(text)
         context = self._build_session_context()
 
-        # Build execution policy
+        # Build execution policy with the same fallback guards as send_prompt.
         exec_mode = getattr(self, "_execution_mode", "standard")
         sov_enforcement = getattr(self, "_sovereignty_enforcement", "none")
+        sens_label = getattr(self, "_sensitivity_label", None)
+        ret_mode = getattr(self, "_retrieval_mode", "disabled")
         routing_pref = getattr(self, "_routing_preference", "auto")
 
+        try:
+            mode = ExecutionMode(exec_mode)
+        except ValueError:
+            mode = ExecutionMode.STANDARD
+        try:
+            routing = RoutingPreference(routing_pref)
+        except ValueError:
+            routing = RoutingPreference.AUTO
+        try:
+            sov = SovereigntyEnforcement(sov_enforcement)
+        except ValueError:
+            sov = SovereigntyEnforcement.NONE
+        try:
+            ret = RetrievalMode(ret_mode)
+        except ValueError:
+            ret = RetrievalMode.DISABLED
+
         policy = ExecutionPolicy(
-            mode=ExecutionMode(exec_mode),
-            routing=RoutingPreference(routing_pref),
-            sovereignty=SovereigntyPolicy(enforcement=SovereigntyEnforcement(sov_enforcement)),
-            retrieval=RetrievalPolicy(mode=RetrievalMode.DISABLED),
+            mode=mode,
+            routing=routing,
+            sovereignty=SovereigntyPolicy(enforcement=sov, sensitivity_label=sens_label),
+            retrieval=RetrievalPolicy(mode=ret),
             latency=LatencyBudget(),
         )
 
@@ -332,6 +351,12 @@ class AuraCodeConsole:
             else:
                 self.rich.print(chunk, end="")
                 collected.append(chunk)
+
+        stream_result = self.engine.router.get_last_stream_result()
+        if stream_result is not None and hasattr(self.engine, "_extract_execution_metadata"):
+            exec_meta = self.engine._extract_execution_metadata(stream_result)
+            if exec_meta is not None:
+                self._last_execution_metadata = exec_meta
 
         full_content = "".join(collected)
         if full_content:

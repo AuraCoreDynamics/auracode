@@ -57,7 +57,7 @@ class AuraCodeEngine:
         # Resolve session
         session: SessionContext | None = None
         if request.context is not None:
-            session = self.session_manager.get(request.context.session_id)
+            session = self.session_manager.register(request.context)
         if session is None:
             session = self.session_manager.create(working_directory=".")
 
@@ -94,7 +94,7 @@ class AuraCodeEngine:
 
             # Clear journal before execution if not preserving across loop turns
             if hasattr(self, "_journal") and not request.options.get("_preserve_journal"):
-                self._journal.entries.clear()
+                self._journal.clear()
 
             route_result = await self.router.route(
                 prompt=request.prompt,
@@ -177,7 +177,7 @@ class AuraCodeEngine:
         # Resolve session
         session: SessionContext | None = None
         if request.context is not None:
-            session = self.session_manager.get(request.context.session_id)
+            session = self.session_manager.register(request.context)
         if session is None:
             session = self.session_manager.create(working_directory=".")
 
@@ -204,7 +204,7 @@ class AuraCodeEngine:
 
             # Clear journal before execution
             if hasattr(self, "_journal"):
-                self._journal.entries.clear()
+                self._journal.clear()
 
             async for chunk in self.router.route_stream(
                 prompt=request.prompt,
@@ -277,7 +277,7 @@ class AuraCodeEngine:
             elif isinstance(d, dict):
                 try:
                     degradation_notices.append(DegradationNotice(**d))
-                except Exception as ex:  # noqa: F841
+                except Exception:
                     log.debug("engine.core._extract_execution_metadata_error", exc_info=True)
 
         return ExecutionMetadata(

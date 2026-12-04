@@ -173,8 +173,15 @@ def _apply_strict(original: str, hunks: list[_Hunk]) -> str | None:
 
     # Apply hunks in reverse order so earlier line numbers stay valid.
     for hunk in reversed(hunks):
-        start = hunk.old_start - 1  # 0-based
-        end = start + len(hunk.removed)
+        if not hunk.removed and hunk.old_start == 0:
+            start = 0
+            end = 0
+        elif not hunk.removed:
+            start = hunk.old_start
+            end = hunk.old_start
+        else:
+            start = hunk.old_start - 1  # 0-based
+            end = start + len(hunk.removed)
 
         if start < 0 or end > len(lines):
             return None
@@ -186,7 +193,9 @@ def _apply_strict(original: str, hunks: list[_Hunk]) -> str | None:
 
         lines[start:end] = hunk.added
 
-    return "\n".join(lines) + ("\n" if original.endswith("\n") else "")
+    if not lines:
+        return ""
+    return "\n".join(lines) + ("\n" if (original.endswith("\n") or original == "") else "")
 
 
 def _apply_fuzzy(original: str, hunks: list[_Hunk]) -> str | None:

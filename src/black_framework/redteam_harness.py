@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Red-Team & Scoring Verification Harness (v1.0).
+"""BLACK Framework Red-Team & Scoring Verification Harness (v1.1).
 
 Supports two lifecycle modes:
   --phase pre-dispatch  : Validates scoring.json rollup, multi-boundary complexity elevation,
@@ -345,7 +345,7 @@ def evaluate_delivery(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework Red-Team & Scoring Verifier (v1.0)"
+        description="BLACK Framework Red-Team & Scoring Verifier (v1.1)"
     )
     parser.add_argument(
         "scoring_file",

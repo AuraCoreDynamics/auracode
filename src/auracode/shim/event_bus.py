@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from collections import deque
@@ -18,13 +19,15 @@ class MissionEventBus:
 
     def __init__(self, max_history: int = 200) -> None:
         self.max_history = max_history
+        self._lock = threading.RLock()
         self._history: deque[dict[str, Any]] = deque(maxlen=max_history)
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
     @property
     def subscriber_count(self) -> int:
         """Return the number of actively connected subscribers."""
-        return len(self._subscribers)
+        with self._lock:
+            return len(self._subscribers)
 
     def broadcast(self, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Broadcast an event to all connected subscriber queues and record in history.
@@ -37,9 +40,11 @@ class MissionEventBus:
             "timestamp": time.time(),
             "payload": payload,
         }
-        self._history.append(event)
+        with self._lock:
+            self._history.append(event)
+            subscribers = list(self._subscribers)
 
-        for q in list(self._subscribers):
+        for q in subscribers:
             try:
                 # If queue belongs to a running loop in another thread, use threadsafe call
                 q_loop = getattr(q, "_loop", None)
@@ -60,19 +65,23 @@ class MissionEventBus:
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
         """Subscribe to the event stream, yielding events as they are broadcast."""
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._subscribers.add(q)
+        with self._lock:
+            self._subscribers.add(q)
         try:
             while True:
                 event = await q.get()
                 yield event
         finally:
-            self._subscribers.discard(q)
+            with self._lock:
+                self._subscribers.discard(q)
 
     def get_recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return the most recent events from the ring buffer up to limit."""
-        events = list(self._history)
+        with self._lock:
+            events = list(self._history)
         return events[-limit:] if limit < len(events) else events
 
     def clear(self) -> None:
         """Clear all historical events."""
-        self._history.clear()
+        with self._lock:
+            self._history.clear()

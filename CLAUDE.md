@@ -350,7 +350,7 @@ AuraCode anchors the developer experience in the 4-tier AuraCore architecture:
   via gRPC (`GridDelegateBackend`), distributes bare Git mirrors (`GridMirrorOrchestrator`),
   and runs pre-flight test suites before triggering live cell restarts.
 - **Node-Local MAS Reverse-MCP Exposure** — When deployed across grid worker nodes, AuraCode
-  runs `NodeMasAgentClient`, registering 21 FastMCP tools (including `auracode_act`,
+  runs `NodeMasAgentClient`, registering 24 FastMCP tools (including `auracode_act`,
   `auracode_repomap`, `auracode_conflicts`, `auracode_rollback`, `auracode_bundle_pack`)
   with the node-local Multi-Agent System (MAS coordinator at `http://127.0.0.1:8740`).
 - **AI Prototype Generation & Human-in-the-Loop Governance** — This interconnected pipeline

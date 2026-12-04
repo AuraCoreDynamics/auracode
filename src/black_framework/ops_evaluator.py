@@ -1,4 +1,4 @@
-"""Continuous Runtime Evaluator, AST Anomaly Fingerprinting & Auto-Bug Triage (v1.0).
+"""Continuous Runtime Evaluator, AST Anomaly Fingerprinting & Auto-Bug Triage (v1.1).
 
 Pure Python stdlib engine consuming canonical `ops.*` runtime telemetry identically from:
 1. Tier-2 IPC HTTP (`AURAGRID_LOCAL_URL` + `AURAGRID_IPC_TOKEN` `/cell/events/{topic}`),
@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -204,9 +205,11 @@ def fetch_events_from_sprout_sqlite(
     conn = sqlite3.connect(str(resolved_db), timeout=5.0, isolation_level="IMMEDIATE")
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode = TRUNCATE;")
-        conn.execute("PRAGMA synchronous = FULL;")
         conn.execute("PRAGMA busy_timeout = 5000;")
+        mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+        if not mode_row or str(mode_row[0]).upper() != "TRUNCATE":
+            conn.execute("PRAGMA journal_mode = TRUNCATE;")
+        conn.execute("PRAGMA synchronous = FULL;")
 
         has_events = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'"
@@ -531,10 +534,16 @@ def _classify_anomaly_metadata(
         )
     elif topic == "ops.audit.security":
         category = "security-audit"
-        severity = "critical"
+        raw_sev = str(payload.get("severity") or "critical").strip().lower()
+        severity = (
+            raw_sev if raw_sev in ("critical", "high", "medium", "low", "info") else "critical"
+        )
         msg = str(payload.get("message") or "Security telemetry violation")
+        cve_id = str(payload.get("cveId") or "").strip()
+        ev_type = str(payload.get("eventType") or "").strip()
+        prefix = f"[{ev_type or 'SECURITY'}{f' {cve_id}' if cve_id else ''}] "
         title = f"[{fingerprint}] Security anomaly in {app_id} ({ast_symbol})"
-        summary = msg[:240]
+        summary = f"{prefix}{msg}"[:240]
     else:
         exc_type = str(payload.get("exceptionType") or "RuntimeError")
         msg = str(payload.get("message") or "Unhandled runtime error")
@@ -658,10 +667,37 @@ def _spawn_remediation_effort(
 
 
 def _resolve_default_sprout_db(repo_root: Path | None) -> Path | None:
-    env_sprout = os.environ.get("AURASPROUT_HOME", "").strip()
     candidates: list[Path] = []
+    for root_var in ("AURASPROUT_CELL_ROOT", "AURAGRID_CELL_ROOT"):
+        val = os.environ.get(root_var, "").strip()
+        if val:
+            candidates.append(Path(val) / ".sprout" / "events" / "events.sqlite")
+    env_sprout = os.environ.get("AURASPROUT_HOME", "").strip()
     if env_sprout:
+        candidates.append(Path(env_sprout) / ".sprout" / "events" / "events.sqlite")
         candidates.append(Path(env_sprout) / "events" / "events.sqlite")
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        base = (
+            Path(local_app) / "AuraSprout"
+            if local_app
+            else Path.home() / "AppData" / "Local" / "AuraSprout"
+        )
+        candidates.append(base / ".sprout" / "events" / "events.sqlite")
+    elif sys.platform == "darwin":
+        candidates.append(
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "aurasprout"
+            / ".sprout"
+            / "events"
+            / "events.sqlite"
+        )
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        base = Path(xdg) / "aurasprout" if xdg else Path.home() / ".local" / "share" / "aurasprout"
+        candidates.append(base / ".sprout" / "events" / "events.sqlite")
     if repo_root is not None:
         candidates.append(Path(repo_root).resolve() / ".sprout" / "events" / "events.sqlite")
     candidates.append(Path.home() / ".sprout" / "events" / "events.sqlite")
@@ -726,18 +762,24 @@ def ingest_ops_telemetry(
 
     effective_ipc_url = (ipc_url or os.environ.get("AURAGRID_LOCAL_URL") or "").strip()
     effective_ipc_token = (ipc_token or os.environ.get("AURAGRID_IPC_TOKEN") or "").strip() or None
+    ipc_ok = False
     if effective_ipc_url:
         try:
             ipc_events = fetch_events_from_ipc(effective_ipc_url, effective_ipc_token)
             events.extend(ipc_events)
             sources_used.append(f"ipc:{effective_ipc_url}")
+            ipc_ok = True
         except RuntimeError as exc:
             logger.warning("IPC telemetry fetch failed, checking SQLite fallback: %s", exc)
 
     effective_db = (
         Path(sprout_db).resolve() if sprout_db else _resolve_default_sprout_db(resolved_repo)
     )
-    if effective_db is not None and effective_db.is_file() and not effective_ipc_url:
+    if (
+        effective_db is not None
+        and effective_db.is_file()
+        and (not effective_ipc_url or not ipc_ok)
+    ):
         db_events = fetch_events_from_sprout_sqlite(effective_db)
         events.extend(db_events)
         sources_used.append(f"sqlite:{effective_db.name}")
@@ -904,6 +946,21 @@ def ingest_ops_telemetry(
                 )
 
         with store._connect(write=True) as conn:
+            existing_tx = conn.execute(
+                "SELECT * FROM ops_anomalies WHERE project_slug = ? AND fingerprint = ?",
+                (p_slug, fingerprint),
+            ).fetchone()
+            if existing_tx is not None:
+                new_count = int(existing_tx["occurrence_count"]) + 1
+                conn.execute(
+                    "UPDATE ops_anomalies SET occurrence_count = ?, last_seen_at = ? WHERE anomaly_id = ?",
+                    (new_count, ev_ts, existing_tx["anomaly_id"]),
+                )
+                updated_row = dict(existing_tx)
+                updated_row["occurrence_count"] = new_count
+                updated_row["last_seen_at"] = ev_ts
+                updated_anomalies.append(updated_row)
+                continue
             conn.execute(
                 """
                 INSERT INTO ops_anomalies (

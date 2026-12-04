@@ -58,6 +58,24 @@ def test_spyder_mvenv_discovery_and_switching(tmp_path: Path, monkeypatch):
     assert os.environ.get("AURASEED_ACTIVE_MVENV") == "auramist_geo"
     assert os.environ.get("VIRTUAL_ENV") == str(mvenv_dir)
 
+    # Also verify camelCase .mvenv.json metadata (AuraSeed canonical format)
+    camel_dir = tmp_path / "camel_geo"
+    (camel_dir / ("Scripts" if os.name == "nt" else "bin")).mkdir(parents=True)
+    (
+        camel_dir
+        / ("Scripts" if os.name == "nt" else "bin")
+        / ("python.exe" if os.name == "nt" else "python")
+    ).write_text("", encoding="utf-8")
+    (camel_dir / ".mvenv.json").write_text(
+        '{"name": "camel_geo", "pythonVersion": "3.13.5", '
+        '"packages": ["numpy", "scipy"], "sizeBytes": 12345}',
+        encoding="utf-8",
+    )
+    mvenvs2 = bridge.get_mvenvs()
+    camel_rec = next((m for m in mvenvs2 if m["name"] == "camel_geo"), None)
+    assert camel_rec is not None
+    assert camel_rec["python_version"] == "3.13.5"
+
     # Switching to nonexistent mvenv returns error
     fail_res = bridge.switch_mvenv("nonexistent_mvenv")
     assert fail_res["success"] is False

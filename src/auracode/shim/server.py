@@ -52,6 +52,9 @@ def create_app(engine) -> web.Application:
         client_max_size=10 * 1024 * 1024,  # 10 MB max request body
     )
     app["engine"] = engine
+    from auracode.engine.fleet_manager import FleetWorkspaceManager
+
+    app["fleet_manager"] = FleetWorkspaceManager()
 
     app.router.add_post("/v1/chat/completions", chat_completions)
     app.router.add_post("/v1/completions", completions)

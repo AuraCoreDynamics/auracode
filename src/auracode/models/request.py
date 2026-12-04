@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from auracode.models.context import SessionContext
+
 
 class RequestIntent(StrEnum):
     """Classifies the purpose of an engine request."""
@@ -178,8 +180,5 @@ class EngineResponse(BaseModel):
     error: str | None = None
     execution_metadata: ExecutionMetadata | None = None
 
-
-# Deferred import resolution for forward reference.
-from auracode.models.context import SessionContext  # noqa: E402
 
 EngineRequest.model_rebuild()

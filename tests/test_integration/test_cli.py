@@ -27,7 +27,7 @@ class TestCLIHelp:
     def test_version_flag(self, runner):
         result = runner.invoke(main, ["--version"])
         assert result.exit_code == 0
-        assert "1.0.0" in result.output
+        assert "1.1.0" in result.output
 
 
 class TestStatusCommand:

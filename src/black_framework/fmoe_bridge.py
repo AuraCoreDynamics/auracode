@@ -1,4 +1,4 @@
-"""Deterministic FMoE Routing, Git Preflight/Conflict/Commit & Bounded Remediation Bridge (v1.0).
+"""Deterministic FMoE Routing, Git Preflight/Conflict/Commit & Bounded Remediation Bridge (v1.1).
 
 Pure Python stdlib implementation providing 100% functional parity between
 external harnesses invoking `black <subcommand> --json` and native AuraCode subsystems.

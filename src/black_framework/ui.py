@@ -8,6 +8,7 @@ Zero required external CDNs (100% offline, air-gapped, preflight-compliant).
 
 from __future__ import annotations
 
+import html as _html
 import http.server
 import json
 import threading
@@ -18,6 +19,11 @@ from typing import Any
 
 from black_framework.graph import ArchitectureGraph, NodeKind
 from black_framework.store import BlackStore
+
+
+def _safe_script_json(data: Any) -> str:
+    """Serialize JSON safely for inline <script> blocks without closing-tag breakout."""
+    return json.dumps(data).replace("</", "<\\/")
 
 
 def generate_graph_html(
@@ -72,7 +78,7 @@ def generate_graph_html(
         except (KeyError, OSError, ValueError, AttributeError):
             pass
 
-    sprout_summary = {"installed": False, "version": "1.0.0"}
+    sprout_summary = {"installed": False, "version": "0.2.0"}
     try:
         from black_framework.sprout import get_deployment_status
 
@@ -80,7 +86,7 @@ def generate_graph_html(
         sprout_summary = {
             "installed": sprout_status.get("installed", False),
             "version": sprout_status.get("manifestVersion")
-            or sprout_status.get("version", "1.0.0"),
+            or sprout_status.get("version", "0.2.0"),
             "host_detected": sprout_status.get("host_detected", False),
         }
     except (ImportError, OSError, ValueError, RuntimeError, KeyError):
@@ -104,22 +110,23 @@ def generate_graph_html(
         for w, tasks in sorted(wave_map.items())
     ]
 
-    elements_json = json.dumps(cy_elements)
+    elements_json = _safe_script_json(cy_elements)
     json.dumps(stats)
-    waves_json = json.dumps(sorted_waves)
-    efforts_json = json.dumps(efforts_data)
-    backlog_json = json.dumps(backlog_data)
-    events_json = json.dumps(events_data)
-    epics_json = json.dumps(epics_data)
-    projects_json = json.dumps(projects_data)
-    ops_anomalies_json = json.dumps(ops_anomalies_data)
+    waves_json = _safe_script_json(sorted_waves)
+    efforts_json = _safe_script_json(efforts_data)
+    backlog_json = _safe_script_json(backlog_data)
+    events_json = _safe_script_json(events_data)
+    epics_json = _safe_script_json(epics_data)
+    projects_json = _safe_script_json(projects_data)
+    ops_anomalies_json = _safe_script_json(ops_anomalies_data)
+    mermaid_json = _safe_script_json(mermaid_code)
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{title}</title>
+  <title>{_html.escape(str(title))}</title>
   <!-- BLACK Framework Workbench: Zero-CDN Offline Architecture Engine -->
   <!-- cytoscape-compatible json data export and mermaid dag representation embedded -->
   <style>
@@ -886,7 +893,7 @@ def generate_graph_html(
   <header>
     <div class="brand">
       <h1>AuraCode | BLACK Oversight Workbench</h1>
-      <span class="badge">v1.0.0</span>
+      <span class="badge">v1.1.0</span>
       <span class="badge" id="graph-sha-badge">SHA: {stats["graph_sha"]}</span>
       {f'<span class="badge" style="color:var(--yellow);">{effort_title}</span>' if effort_title else ""}
       <div style="display:flex; align-items:center; gap:6px; margin-left:8px;">
@@ -897,7 +904,7 @@ def generate_graph_html(
       </div>
       <button class="badge-btn" onclick="fetchAndShow('parity')" title="Click to view Code-vs-Docs Parity report">Parity: 0 Disparities</button>
       <button class="badge-btn" onclick="fetchAndShow('doctor')" title="Click to view System Health (Doctor) report">Doctor: Nominal</button>
-      <button class="badge-btn" onclick="fetchAndShow('sprout')" title="Click to view AuraSprout Deployment status">AuraSprout: v{sprout_summary.get("version", "1.0.0")}</button>
+      <button class="badge-btn" onclick="fetchAndShow('sprout')" title="Click to view AuraSprout Deployment status">AuraSprout: v{sprout_summary.get("version", "0.2.0")}</button>
     </div>
     <nav class="nav-tabs">
       <button id="nav-tab-graph" class="tab-btn active" onclick="switchTab('graph')">Architecture & SBOM</button>
@@ -1404,11 +1411,20 @@ def generate_graph_html(
     let epicsData = {epics_json};
     let projectsData = {projects_json};
     let opsAnomaliesData = {ops_anomalies_json};
-    let rawMermaidDAG = {json.dumps(mermaid_code)};
+    let rawMermaidDAG = {mermaid_json};
 
     let currentProject = 'ALL';
     let currentGraphView = 'codebase';
     let currentEffortStatusFilter = 'ALL';
+
+    function escHtml(val) {{
+      return String(val == null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }}
 
     // --- Tab Switcher ---
     function switchTab(tabId) {{
@@ -1459,19 +1475,19 @@ def generate_graph_html(
       container.innerHTML = gates.map(g => `
         <div class="panel" style="background:var(--bg-mantle); border:1px solid rgba(255,255,255,0.08); margin-bottom:10px; padding:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <strong style="color:var(--text); font-size:13px;">Phase: ${{g.phase_or_wave || g.phase || 'Gate'}}</strong>
-            <span id="gate-status-badge-${{g.gate_id}}" class="badge" style="background:${{g.status === 'APPROVED' ? 'rgba(166,227,161,0.2)' : (g.status === 'REJECTED' ? 'rgba(243,139,168,0.2)' : 'rgba(249,226,175,0.2)')}}; color:${{g.status === 'APPROVED' ? 'var(--green)' : (g.status === 'REJECTED' ? 'var(--red)' : 'var(--yellow)')}};">
-              ${{g.status}}
+            <strong style="color:var(--text); font-size:13px;">Phase: ${{escHtml(g.phase_or_wave || g.phase || 'Gate')}}</strong>
+            <span id="gate-status-badge-${{escHtml(g.gate_id)}}" class="badge" style="background:${{g.status === 'APPROVED' ? 'rgba(166,227,161,0.2)' : (g.status === 'REJECTED' ? 'rgba(243,139,168,0.2)' : 'rgba(249,226,175,0.2)')}}; color:${{g.status === 'APPROVED' ? 'var(--green)' : (g.status === 'REJECTED' ? 'var(--red)' : 'var(--yellow)')}};">
+              ${{escHtml(g.status)}}
             </span>
           </div>
-          <div style="font-size:11px; color:var(--subtext); margin-bottom:6px;">Gate ID: <code>${{g.gate_id}}</code> | Effort: <code>${{g.effort_id || selectedEffortId}}</code></div>
+          <div style="font-size:11px; color:var(--subtext); margin-bottom:6px;">Gate ID: <code>${{escHtml(g.gate_id)}}</code> | Effort: <code>${{escHtml(g.effort_id || selectedEffortId)}}</code></div>
           <div style="display:flex; gap:6px; margin-bottom:6px;">
-            <input id="input-reviewer-${{g.gate_id}}" class="form-input" style="flex:1;" placeholder="Reviewer name" value="${{g.reviewer || 'Architect'}}" />
-            <input id="input-notes-${{g.gate_id}}" class="form-input" style="flex:2;" placeholder="Review / sign-off notes" />
+            <input id="input-reviewer-${{escHtml(g.gate_id)}}" class="form-input" style="flex:1;" placeholder="Reviewer name" value="${{escHtml(g.reviewer || 'Architect')}}" />
+            <input id="input-notes-${{escHtml(g.gate_id)}}" class="form-input" style="flex:2;" placeholder="Review / sign-off notes" />
           </div>
           <div style="display:flex; gap:8px;">
-            <button id="btn-approve-gate-${{g.gate_id}}" class="btn btn-sm btn-success" onclick="resolveGate('${{g.gate_id}}', true)">✓ Approve Gate</button>
-            <button id="btn-reject-gate-${{g.gate_id}}" class="btn btn-sm btn-danger" onclick="resolveGate('${{g.gate_id}}', false)">✗ Reject Gate</button>
+            <button id="btn-approve-gate-${{escHtml(g.gate_id)}}" class="btn btn-sm btn-success" onclick="resolveGate('${{escHtml(g.gate_id)}}', true)">✓ Approve Gate</button>
+            <button id="btn-reject-gate-${{escHtml(g.gate_id)}}" class="btn btn-sm btn-danger" onclick="resolveGate('${{escHtml(g.gate_id)}}', false)">✗ Reject Gate</button>
           </div>
         </div>
       `).join('');
@@ -1487,11 +1503,11 @@ def generate_graph_html(
       container.innerHTML = decisions.map(d => `
         <div style="border-left:3px solid var(--blue); background:rgba(137,180,250,0.06); padding:8px 12px; margin-bottom:8px; border-radius:0 4px 4px 0;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:2px;">
-            <strong style="color:var(--blue); font-size:12px;">${{d.topic || 'Architecture Decision'}}</strong>
-            <span style="font-size:10px; color:var(--text-muted);">${{d.ts ? d.ts.slice(0, 19).replace('T', ' ') : ''}}</span>
+            <strong style="color:var(--blue); font-size:12px;">${{escHtml(d.topic || 'Architecture Decision')}}</strong>
+            <span style="font-size:10px; color:var(--text-muted);">${{escHtml(d.ts ? d.ts.slice(0, 19).replace('T', ' ') : '')}}</span>
           </div>
-          <div style="color:var(--text); font-size:12px; font-weight:600; margin-bottom:4px;">${{d.decision || ''}}</div>
-          <div style="color:var(--subtext); font-size:11px;">${{d.rationale || ''}}</div>
+          <div style="color:var(--text); font-size:12px; font-weight:600; margin-bottom:4px;">${{escHtml(d.decision || '')}}</div>
+          <div style="color:var(--subtext); font-size:11px;">${{escHtml(d.rationale || '')}}</div>
         </div>
       `).join('');
     }}
@@ -3103,7 +3119,7 @@ OPENAPI_SPEC: dict[str, Any] = {
     "info": {
         "title": "AuraCode | BLACK Supervisory Oversight Workbench API",
         "description": "Deterministic REST endpoints powering human-compute teaming, semantic subsystem graph inspection, runtime ops telemetry ingestion, and supervisory bug triage.",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "contact": {
             "name": "AuraCore Dynamics & BLACK Framework Engineering",
             "url": "https://github.com/AuraCoreDynamics/auracode",
@@ -3520,6 +3536,75 @@ OPENAPI_SPEC: dict[str, Any] = {
                 },
             }
         },
+        "/api/projects": {
+            "get": {
+                "summary": "List configured projects",
+                "responses": {"200": {"description": "Array of projects"}},
+            }
+        },
+        "/api/project": {
+            "get": {
+                "summary": "Get single project with efforts and backlog",
+                "responses": {"200": {"description": "Project details"}},
+            }
+        },
+        "/api/graph": {
+            "get": {
+                "summary": "Get Cytoscape graph elements, stats, and Mermaid DAG",
+                "responses": {"200": {"description": "Graph payload"}},
+            }
+        },
+        "/api/efforts": {
+            "get": {
+                "summary": "List registered efforts",
+                "responses": {"200": {"description": "Array of efforts"}},
+            }
+        },
+        "/api/effort": {
+            "get": {
+                "summary": "Get single effort details",
+                "responses": {"200": {"description": "Effort resume packet"}},
+            }
+        },
+        "/api/wal": {
+            "get": {
+                "summary": "Poll recent WAL events",
+                "responses": {"200": {"description": "Array of events"}},
+            }
+        },
+        "/api/health": {
+            "get": {"summary": "Liveness probe", "responses": {"200": {"description": "OK status"}}}
+        },
+        "/api/sprout": {
+            "get": {
+                "summary": "Get AuraSprout deployment status",
+                "responses": {"200": {"description": "Deployment status"}},
+            }
+        },
+        "/api/doctor": {
+            "get": {
+                "summary": "Run BLACK framework diagnostics",
+                "responses": {"200": {"description": "Doctor diagnostic report"}},
+            }
+        },
+        "/api/parity": {
+            "get": {
+                "summary": "Run code-doc parity audit",
+                "responses": {"200": {"description": "Parity report"}},
+            }
+        },
+        "/api/epics": {
+            "get": {
+                "summary": "List cross-project epics",
+                "responses": {"200": {"description": "Array of epics"}},
+            }
+        },
+        "/api/epic": {
+            "get": {
+                "summary": "Get epic status by id or slug",
+                "responses": {"200": {"description": "Epic status"}},
+            }
+        },
         "/openapi.json": {
             "get": {
                 "summary": "OpenAPI 3.0.3 specification",
@@ -3561,13 +3646,34 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             return
 
+    def _is_same_origin_post(self) -> bool:
+        allowed_hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        for header_name in ("Origin", "Referer"):
+            val = self.headers.get(header_name)
+            if val:
+                parsed = urllib.parse.urlparse(val)
+                host = (parsed.hostname or "").lower()
+                if host not in allowed_hosts:
+                    return False
+        host_hdr = self.headers.get("Host", "")
+        if host_hdr:
+            hostname = (urllib.parse.urlparse(f"http://{host_hdr}").hostname or "").lower()
+            if hostname not in allowed_hosts:
+                return False
+        return True
+
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", 0))
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length).decode("utf-8")
+        max_bytes = 2 * 1024 * 1024
         try:
-            return json.loads(raw)
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return {}
+        if length <= 0 or length > max_bytes:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", errors="replace")
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
         except json.JSONDecodeError:
             return {}
 
@@ -3700,8 +3806,8 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
         elif parsed.path == "/api/doctor":
             from black_framework.doctor import run_doctor
 
-            report = run_doctor(root=self._get_repo_root())
-            self._send_json(report)
+            exit_code, report = run_doctor(root=self._get_repo_root())
+            self._send_json({"exit_code": exit_code, **report})
         elif parsed.path == "/api/parity":
             from black_framework.parity import scan_code_doc_parity
 
@@ -3749,6 +3855,9 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
+        if not self._is_same_origin_post():
+            self._send_json({"error": "Forbidden: cross-origin POST rejected"}, 403)
+            return
         parsed = urllib.parse.urlparse(self.path)
         payload = self._read_json_body()
 
@@ -3862,13 +3971,30 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
             elif action == "doctor":
                 from black_framework.doctor import run_doctor
 
-                report = run_doctor(root=repo_root)
-                self._send_json({"action": action, "status": "COMPLETED", "result": report})
+                exit_code, report = run_doctor(root=repo_root)
+                self._send_json(
+                    {
+                        "action": action,
+                        "status": "COMPLETED",
+                        "result": {"exit_code": exit_code, **report},
+                    }
+                )
             elif action == "preflight":
                 from black_framework.preflight_audit import run_preflight
 
-                report = run_preflight(repo_root, verbose=False)
-                self._send_json({"action": action, "status": "COMPLETED", "result": report})
+                code, issues, scanned_files = run_preflight(repo_root, verbose=False)
+                self._send_json(
+                    {
+                        "action": action,
+                        "status": "COMPLETED",
+                        "result": {
+                            "exit_code": code,
+                            "passed": code == 0,
+                            "scanned_files": scanned_files,
+                            "issues": issues,
+                        },
+                    }
+                )
             elif action == "sync":
                 if self.store and effort_id:
                     report = self.store.sync_human_edits(effort_id)
@@ -4107,10 +4233,11 @@ def start_ui_server_background(
     title: str = "AuraCode | BLACK Oversight Workbench",
 ) -> tuple[http.server.HTTPServer, threading.Thread, str]:
     """Start local dashboard server in background on an ephemeral port (port 0) for testing/integration."""
-    handler = BlackUiRequestHandler
-    handler.graph = graph
-    handler.store = store
-    handler.title = title
+    handler = type(
+        "_BoundBlackUiRequestHandler",
+        (BlackUiRequestHandler,),
+        {"graph": graph, "store": store, "title": title},
+    )
 
     server = http.server.ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
@@ -4132,10 +4259,11 @@ def start_ui_server(
     title: str = "AuraCode | BLACK Oversight Workbench",
 ) -> None:
     """Start local dashboard server with optional browser open or pywebview window."""
-    handler = BlackUiRequestHandler
-    handler.graph = graph
-    handler.store = store
-    handler.title = title
+    handler = type(
+        "_BoundBlackUiRequestHandler",
+        (BlackUiRequestHandler,),
+        {"graph": graph, "store": store, "title": title},
+    )
 
     server = http.server.ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True

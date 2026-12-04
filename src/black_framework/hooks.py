@@ -145,15 +145,19 @@ def dispatch_pre_push(
             args.append(remote_name)
         if remote_url:
             args.append(remote_url)
-        proc = subprocess.run(
-            args,
-            input=stdin_content,
-            text=True,
-            timeout=300,
-            check=False,
-            cwd=str(repo),
-        )
-        return proc.returncode
+        try:
+            proc = subprocess.run(
+                args,
+                input=stdin_content,
+                text=True,
+                timeout=300,
+                check=False,
+                cwd=str(repo),
+            )
+            return proc.returncode
+        except OSError as exc:
+            sys.stderr.write(f"[WARN] Could not execute local pre-push hook {local_hook}: {exc}\n")
+            return 0
 
     return 0
 
@@ -181,7 +185,7 @@ def install_pre_push_hook(repo_path: str | Path = ".") -> Path:
             except OSError:
                 pass
 
-    python_bin = sys.executable
+    python_bin = Path(sys.executable).as_posix()
     hook_script = (
         "#!/bin/sh\n"
         "# BLACK Framework Pre-Push Verification Gate\n"

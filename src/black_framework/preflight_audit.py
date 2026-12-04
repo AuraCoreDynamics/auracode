@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Automated Polyglot Pre-Flight, AST Security & Rule 12/17 Verifier (v1.0)."""
+"""BLACK Framework Automated Polyglot Pre-Flight, AST Security & Rule 12/17 Verifier (v1.1)."""
 
 from __future__ import annotations
 
@@ -168,8 +168,76 @@ class PythonPreflightVisitor(ast.NodeVisitor):
         self.issues: list[str] = []
         self._exported_symbols: list[tuple[str, int]] = []
         self._in_abstract_or_protocol_class = False
+        self._posix_guard_depth = 0
         self._is_production = not is_test_path(rel_path)
         self._has_logger = any("logging.getLogger" in ln for ln in source_lines)
+
+    @staticmethod
+    def _classify_os_guard(test: ast.expr) -> tuple[bool, bool]:
+        """Return (is_os_guard, body_is_posix_only) for OS platform conditionals."""
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            left = test.left
+            op = test.ops[0]
+            right = test.comparators[0]
+            is_os_name = (
+                isinstance(left, ast.Attribute)
+                and isinstance(left.value, ast.Name)
+                and left.value.id == "os"
+                and left.attr == "name"
+                and isinstance(right, ast.Constant)
+                and right.value == "nt"
+            )
+            is_sys_platform = (
+                isinstance(left, ast.Attribute)
+                and isinstance(left.value, ast.Name)
+                and left.value.id == "sys"
+                and left.attr == "platform"
+                and isinstance(right, ast.Constant)
+                and right.value == "win32"
+            )
+            if is_os_name or is_sys_platform:
+                if isinstance(op, ast.NotEq):
+                    return True, True
+                if isinstance(op, ast.Eq):
+                    return True, False
+        if (
+            isinstance(test, ast.UnaryOp)
+            and isinstance(test.op, ast.Not)
+            and isinstance(test.operand, ast.Call)
+            and isinstance(test.operand.func, ast.Attribute)
+            and test.operand.func.attr == "startswith"
+            and test.operand.args
+            and isinstance(test.operand.args[0], ast.Constant)
+            and str(test.operand.args[0].value).lower() == "win"
+        ):
+            return True, True
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            for val in test.values:
+                is_guard, posix_body = PythonPreflightVisitor._classify_os_guard(val)
+                if is_guard and posix_body:
+                    return True, True
+        return False, False
+
+    def visit_If(self, node: ast.If) -> None:
+        is_guard, body_is_posix = self._classify_os_guard(node.test)
+        if not is_guard:
+            self.generic_visit(node)
+            return
+        self.visit(node.test)
+        if body_is_posix:
+            self._posix_guard_depth += 1
+            for stmt in node.body:
+                self.visit(stmt)
+            self._posix_guard_depth -= 1
+            for stmt in node.orelse:
+                self.visit(stmt)
+        else:
+            for stmt in node.body:
+                self.visit(stmt)
+            self._posix_guard_depth += 1
+            for stmt in node.orelse:
+                self.visit(stmt)
+            self._posix_guard_depth -= 1
 
     def visit_Assign(self, node: ast.Assign) -> None:
         """Track __all__ public API exports for PublicExportCheck (RFL-API-001)."""
@@ -322,13 +390,18 @@ class PythonPreflightVisitor(ast.NodeVisitor):
 
         # Zero-Yield Streaming Check: methods named stream_* or returning Iterator/Generator must yield
         is_stream_name = node.name.startswith("stream_") or node.name.endswith("_stream")
+        returns_none = isinstance(node.returns, ast.Constant) and node.returns.value is None
         returns_gen = isinstance(node.returns, ast.Name) and node.returns.id in (
             "Iterator",
             "AsyncIterator",
             "Generator",
             "AsyncGenerator",
         )
-        if (is_stream_name or returns_gen) and not is_abstract and self.phase >= 1:
+        if (
+            ((is_stream_name and not returns_none) or returns_gen)
+            and not is_abstract
+            and self.phase >= 1
+        ):
             has_yield = any(
                 isinstance(child, ast.Yield | ast.YieldFrom) for child in ast.walk(node)
             )
@@ -473,7 +546,9 @@ class PythonPreflightVisitor(ast.NodeVisitor):
             self.issues.append(
                 f"[PORTABILITY] {self.rel_path}:{node.lineno} -> Private CPython '_winapi.CreateJunction' used; use active_version.json pointer or stdlib 'cmd /c mklink /J'"
             )
-        if (owner_name == "os" and func_name == "symlink") or func_name == "symlink_to":
+        if (
+            (owner_name == "os" and func_name == "symlink") or func_name == "symlink_to"
+        ) and self._posix_guard_depth == 0:
             self.issues.append(
                 f"[PORTABILITY] {self.rel_path}:{node.lineno} -> '{func_name}' fails on non-admin Windows (WinError 1314); use active_version.json pointer or NTFS junction ('cmd /c mklink /J')"
             )
@@ -933,7 +1008,7 @@ def run_preflight(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework Polyglot Preflight & Rule 12/17 Verifier (v1.0)"
+        description="BLACK Framework Polyglot Preflight & Rule 12/17 Verifier (v1.1)"
     )
     parser.add_argument(
         "--root", type=Path, default=Path("."), help="Target repository root directory"

@@ -1,6 +1,6 @@
 # AuraCode
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+![Version](https://img.shields.io/badge/version-1.1.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **Terminal-native, sovereign, and vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts.**
 
@@ -496,9 +496,9 @@ This mapping is configurable through AuraRouter's role chains. The defaults refl
 | `opencode` | **Default** | AuraCode-native adapter with clean markdown formatting. Powers the interactive REPL. |
 | `claude-code` | Implemented | Conversational REPL, one-shot generation, explain, review |
 | `openai-shim` | Implemented | OpenAI-compatible HTTP API for IDE extensions |
-| `copilot` | Skeleton | GitHub Copilot CLI ghost-text and inline explanation |
-| `aider` | Skeleton | Local file-system diffing, git commit generation, rollback |
-| `codestral` | Skeleton | Specialized code-completion API endpoints |
+| `copilot` | Implemented | GitHub Copilot CLI ghost-text and inline explanation |
+| `aider` | Implemented | Local file-system diffing, git commit generation, rollback |
+| `codestral` | Implemented | Specialized code-completion API endpoints |
 
 ### Writing a Custom Adapter
 
@@ -645,9 +645,9 @@ src/auracode/
       formatter.py         # Clean markdown response formatting
     claude_code/           # Claude Code CLI adapter (implemented)
     openai_shim/           # OpenAI-compatible API adapter (implemented)
-    copilot/               # GitHub Copilot adapter (skeleton)
-    aider/                 # Aider adapter (skeleton)
-    codestral/             # Codestral adapter (skeleton)
+    copilot/               # GitHub Copilot adapter
+    aider/                 # Aider adapter
+    codestral/             # Codestral adapter
   repl/
     console.py             # AuraCodeConsole — interactive REPL loop
     commands.py            # Slash-command registry and built-in handlers
@@ -772,7 +772,7 @@ AuraCode anchors the developer and agent operations tier in the four-tier AuraCo
 
 ### 1. Node-Local MAS & Reverse-MCP Grid Exposure
 When deployed across AuraGrid worker nodes, AuraCode functions as an autonomous coding
-specialist agent. It starts a `NodeMasAgentClient` that registers 21 FastMCP tools with the
+specialist agent. It starts a `NodeMasAgentClient` that registers 24 FastMCP tools with the
 node-local Multi-Agent System (MAS coordinator at `http://node-coordinator:8740`).
 Available MCP tools include:
 - `auracode_act`: Headless execution of multi-turn code generation with test verification.
@@ -830,7 +830,7 @@ auracode bundle inspect dist/my-app.aurabundle
 ```
 
 ### 6. Autonomous CI/CD Subsystem (`auracode ci`) & BLACK Engineering Plane (`black`)
-AuraCode v1.0.0 unifies a vendor-agnostic CI/CD orchestration subsystem with the 100% stdlib **BLACK Deterministic Engineering Plane** (`black` CLI and `black-*` skills; see [BLACK.md](./BLACK.md)):
+AuraCode v1.1.0 unifies a vendor-agnostic CI/CD orchestration subsystem with the 100% stdlib **BLACK Deterministic Engineering Plane** (`black` CLI and `black-*` skills; see [BLACK.md](./BLACK.md)):
 
 ```bash
 # Launch the Unified AuraCode | BLACK Supervisory Oversight Workbench (:8765)

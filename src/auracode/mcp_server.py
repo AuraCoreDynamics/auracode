@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from typing import Any
 
 
@@ -17,6 +18,20 @@ def create_mcp_server(engine: Any) -> Any | None:
         return None
 
     server = FastMCP("auracode")
+
+    def _safe_resolve(file_path: str, working_dir: str) -> Path | None:
+        """Resolve *file_path* and verify it lives under *working_dir*.
+
+        Returns the resolved ``Path`` on success, or ``None`` if the path
+        escapes the working directory (path-traversal protection).
+        """
+        base = Path(working_dir).resolve()
+        target = (base / file_path).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            return None
+        return target
 
     def _build_request(
         prompt: str,
@@ -166,15 +181,26 @@ def create_mcp_server(engine: Any) -> Any | None:
         # what the MCP server can observe.
         return "Use /trace in the REPL for execution trace. MCP trace support pending."
 
+    def _resolve_read_target(file_path: str) -> Path | None:
+        """Validate read/explain/review target against configured workspace or relative root."""
+        configured_wd = getattr(getattr(engine, "config", None), "working_directory", None)
+        if isinstance(configured_wd, str | Path):
+            return _safe_resolve(file_path, str(configured_wd))
+        p = Path(file_path)
+        if p.is_absolute():
+            return p.resolve()
+        return _safe_resolve(file_path, ".")
+
     @server.tool()
     async def auracode_explain(file_path: str) -> str:
         """Explain a file's contents."""
-        from pathlib import Path
-
         from auracode.models.context import FileContext, SessionContext
 
+        p = _resolve_read_target(file_path)
+        if p is None:
+            return f"Error: Path '{file_path}' is outside the working directory."
+
         content: str | None = None
-        p = Path(file_path)
         if p.is_file():
             try:
                 content = p.read_text(encoding="utf-8", errors="replace")
@@ -204,12 +230,13 @@ def create_mcp_server(engine: Any) -> Any | None:
     @server.tool()
     async def auracode_review(file_path: str) -> str:
         """Review code in a file."""
-        from pathlib import Path
-
         from auracode.models.context import FileContext, SessionContext
 
+        p = _resolve_read_target(file_path)
+        if p is None:
+            return f"Error: Path '{file_path}' is outside the working directory."
+
         content: str | None = None
-        p = Path(file_path)
         if p.is_file():
             try:
                 content = p.read_text(encoding="utf-8", errors="replace")
@@ -243,24 +270,6 @@ def create_mcp_server(engine: Any) -> Any | None:
         if not models:
             return "No models available"
         return "\n".join(f"{m.model_id} ({m.provider})" for m in models)
-
-    from pathlib import Path
-
-    def _safe_resolve(file_path: str, working_dir: str) -> Path | None:
-        """Resolve *file_path* and verify it lives under *working_dir*.
-
-        Returns the resolved ``Path`` on success, or ``None`` if the path
-        escapes the working directory (path-traversal protection).
-        """
-        base = Path(working_dir).resolve()
-        target = (base / file_path).resolve()
-        is_same = str(target) == str(base)
-        is_under = str(target).startswith(str(base) + "\\") or str(target).startswith(
-            str(base) + "/"
-        )
-        if not (is_same or is_under):
-            return None
-        return target
 
     @server.tool()
     async def auracode_read_file(path: str) -> str:
@@ -350,6 +359,7 @@ def create_mcp_server(engine: Any) -> Any | None:
     @server.tool()
     async def auracode_bash(command: str) -> str:
         """Execute a shell command. Requires allow_shell_commands."""
+        import asyncio
         import shlex
         import subprocess
         import sys
@@ -372,7 +382,7 @@ def create_mcp_server(engine: Any) -> Any | None:
                 r"rd\s",
                 r"format\s",
             ]
-            if any(re.search(p, command) for p in destructive_patterns):
+            if any(re.search(p, command, re.IGNORECASE) for p in destructive_patterns):
                 return "Error: Destructive command blocked. Restart with --unsafe to allow."
 
         try:
@@ -382,7 +392,8 @@ def create_mcp_server(engine: Any) -> Any | None:
             else:
                 # Unix: parse into argument list for safe execution
                 args = shlex.split(command)
-            result = subprocess.run(
+            result = await asyncio.to_thread(
+                subprocess.run,
                 args,
                 capture_output=True,
                 text=True,
@@ -597,6 +608,17 @@ def create_mcp_server(engine: Any) -> Any | None:
                 _handle_init(args)
             else:
                 # Standalone fallback scaffolding when auragrid is absent in environment
+                runtime_map = {
+                    "python": "Python",
+                    "container": "Container",
+                    "csharp": "CSharp",
+                    "powershell": "PowerShell",
+                    "wasm": "Wasm",
+                    "wrappedtask": "WrappedTask",
+                }
+                canonical_runtime = runtime_map.get(
+                    (runtime or "python").strip().lower(), runtime or "Python"
+                )
                 manifest_data = {
                     "appId": name,
                     "name": name.replace("-", " ").title(),
@@ -607,7 +629,7 @@ def create_mcp_server(engine: Any) -> Any | None:
                             "masId": f"{name}-mas",
                             "displayName": f"{name} MAS",
                             "mode": "CellSingleton",
-                            "runtime": runtime.capitalize() if runtime else "Python",
+                            "runtime": canonical_runtime,
                             "pythonConfig": {
                                 "scriptPath": "app.py",
                                 "workingDirectory": ".",
@@ -645,7 +667,7 @@ def create_mcp_server(engine: Any) -> Any | None:
                     indent=2,
                 )
             return f"Scaffolded in {dest_dir}"
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             return f"Error initializing app manifest: {e}"
 
     @server.tool()
@@ -780,15 +802,24 @@ def create_mcp_server(engine: Any) -> Any | None:
     @server.tool()
     async def auragrid_app_deploy(
         package_path: str,
-        url: str = "http://localhost:7077",
+        url: str = "",
         reconcile: bool = True,
     ) -> str:
         """Deploy an application bundle (.agp) or manifest (.json) to an active AuraGrid node."""
         import json
+        import os
         from pathlib import Path
 
         import httpx
 
+        target_url = (url or os.environ.get("AURAGRID_NODE_URL", "http://node-local:7077")).rstrip(
+            "/"
+        )
+        tls_verify = os.environ.get("AURAGRID_TLS_VERIFY", "true").lower() not in (
+            "0",
+            "false",
+            "no",
+        )
         try:
             p = Path(package_path).resolve()
             if not p.exists():
@@ -799,12 +830,12 @@ def create_mcp_server(engine: Any) -> Any | None:
                 "X-Deploy-Immediately": "true" if reconcile else "false",
             }
 
-            async with httpx.AsyncClient(timeout=30.0, verify=False) as client:
+            async with httpx.AsyncClient(timeout=30.0, verify=tls_verify) as client:
                 with open(p, "rb") as f:
                     content = f.read()
 
                 resp = await client.post(
-                    f"{url.rstrip('/')}/api/catalog/upload",
+                    f"{target_url}/api/catalog/upload",
                     headers=headers,
                     content=content,
                 )
@@ -836,18 +867,25 @@ def create_mcp_server(engine: Any) -> Any | None:
     async def auragrid_app_logs(
         mas_id: str = "",
         count: int = 50,
-        url: str = "http://localhost:7077",
+        url: str = "",
     ) -> str:
         """Fetch live logs from active AuraGrid node or MAS instance."""
         import json
+        import os
 
         import httpx
 
+        target_url = (url or os.environ.get("AURAGRID_NODE_URL", "http://node-local:7077")).rstrip(
+            "/"
+        )
+        tls_verify = os.environ.get("AURAGRID_TLS_VERIFY", "true").lower() not in (
+            "0",
+            "false",
+            "no",
+        )
         try:
-            endpoint = (
-                f"{url.rstrip('/')}/api/logs/{mas_id}" if mas_id else f"{url.rstrip('/')}/api/logs"
-            )
-            async with httpx.AsyncClient(timeout=10.0, verify=False) as client:
+            endpoint = f"{target_url}/api/logs/{mas_id}" if mas_id else f"{target_url}/api/logs"
+            async with httpx.AsyncClient(timeout=10.0, verify=tls_verify) as client:
                 resp = await client.get(endpoint)
                 if resp.status_code == 200:
                     entries = resp.json() or []
@@ -872,8 +910,13 @@ def create_mcp_server(engine: Any) -> Any | None:
         import httpx
 
         target_url = url or os.environ.get("AURAGRID_NODE_URL", "http://node-local:7077")
+        tls_verify = os.environ.get("AURAGRID_TLS_VERIFY", "true").lower() not in (
+            "0",
+            "false",
+            "no",
+        )
         try:
-            async with httpx.AsyncClient(timeout=10.0, verify=False) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=tls_verify) as client:
                 status_res = await client.get(f"{target_url.rstrip('/')}/api/status")
                 services_res = await client.get(f"{target_url.rstrip('/')}/api/services")
                 deployments_res = await client.get(f"{target_url.rstrip('/')}/api/deployments")

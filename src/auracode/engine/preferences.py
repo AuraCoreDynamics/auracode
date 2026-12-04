@@ -30,7 +30,7 @@ class PreferencesManager:
             if not isinstance(data, dict):
                 return UserPreferences()
             return UserPreferences(**data)
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("engine.preferences._load_from_disk_error", exc_info=True)
             return UserPreferences()
 

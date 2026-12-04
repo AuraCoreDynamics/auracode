@@ -61,6 +61,7 @@ class BundlePackager:
             err_msg = "; ".join(errors)
             raise ValueError(f"Manifest validation failed: {err_msg}")
 
+        out_resolved = out.resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -73,6 +74,8 @@ class BundlePackager:
             # Write remaining files in sorted order
             for file_path in sorted(src.rglob("*")):
                 if file_path.is_file():
+                    if file_path.resolve() == out_resolved:
+                        continue
                     rel = file_path.relative_to(src)
                     if rel == Path("app.manifest.json"):
                         continue  # Already written at root

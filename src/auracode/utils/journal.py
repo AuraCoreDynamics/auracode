@@ -24,6 +24,11 @@ class FileJournal:
         self.entries: list[dict[str, Any]] = []
         self.snapshots: dict[str, dict[str, Any]] = {}
 
+    def clear(self) -> None:
+        """Reset recorded entries and snapshots."""
+        self.entries.clear()
+        self.snapshots.clear()
+
     def record(
         self,
         path: str,

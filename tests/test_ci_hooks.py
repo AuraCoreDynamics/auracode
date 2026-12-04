@@ -80,9 +80,10 @@ def test_dispatch_pre_push_buffers_stdin_for_chained_hook() -> None:
         assert "1111111111111111111111111111111111111111" in content
 
 
-def test_log_bypass_event_jsonl() -> None:
+def test_log_bypass_event_jsonl(tmp_path: Path, monkeypatch) -> None:
     """A3.3: Verify bypass is written to structured JSONL with all audit fields."""
-    audit_file = Path.home() / ".auracode" / "audit" / "bypass.jsonl"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    audit_file = tmp_path / ".auracode" / "audit" / "bypass.jsonl"
     log_bypass_event("/path/to/test-repo", "a" * 40, ref="refs/heads/main", reason="emergency-fix")
 
     assert audit_file.is_file()

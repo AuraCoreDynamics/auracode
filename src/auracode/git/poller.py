@@ -281,7 +281,8 @@ class GitMirrorPoller:
     def _record_preflight_error(
         self, app_id: str, commit_hash: str, stdout: str, stderr: str
     ) -> None:
-        log_dir = Path("app_data/auracode")
+        base_dir = Path(getattr(self.mirror_service, "base_dir", Path.home() / ".auracode"))
+        log_dir = base_dir if base_dir.name == ".auracode" else Path.home() / ".auracode"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "poller_errors.log"
         with log_file.open("a", encoding="utf-8") as f:

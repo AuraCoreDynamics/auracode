@@ -39,6 +39,8 @@ SPROUT_APP_ID = "auracode"
 
 def _read_project_version(repo_root: Path) -> tuple[str, str, str]:
     """Read name, version, and description from pyproject.toml."""
+    import tomllib
+
     pyproject_path = repo_root / "pyproject.toml"
     name = "auracode"
     version = "1.0.0"
@@ -46,16 +48,13 @@ def _read_project_version(repo_root: Path) -> tuple[str, str, str]:
 
     if pyproject_path.is_file():
         try:
-            content = pyproject_path.read_text(encoding="utf-8")
-            for line in content.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("name = "):
-                    name = stripped.split("=", 1)[1].strip().strip('"').strip("'")
-                elif stripped.startswith("version = "):
-                    version = stripped.split("=", 1)[1].strip().strip('"').strip("'")
-                elif stripped.startswith("description = "):
-                    description = stripped.split("=", 1)[1].strip().strip('"').strip("'")
-        except OSError:
+            parsed = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+            project = parsed.get("project", {})
+            if isinstance(project, dict):
+                name = str(project.get("name") or name)
+                version = str(project.get("version") or version)
+                description = str(project.get("description") or description)
+        except (OSError, tomllib.TOMLDecodeError):
             pass
 
     return name, version, description
@@ -105,9 +104,11 @@ def generate_default_manifest(repo_root: Path | str = ".") -> dict[str, Any]:
                 "mode": "LocalOnly",
                 "runtime": "Python",
                 "pythonConfig": {
+                    "scriptPath": "src/black_framework/cli.py",
                     "pythonExecutable": "python",
                     "arguments": "-m black_framework.cli ui --port 8765",
                     "managedVenv": "sprout-auracode",
+                    "managedVenvName": "sprout-auracode",
                 },
             }
         ],
@@ -169,8 +170,10 @@ def validate_manifest(
     app_id = data.get("appId")
     if not app_id or not isinstance(app_id, str):
         errors.append("Manifest missing required string 'appId'")
-    elif not app_id.replace("-", "").replace("_", "").isalnum():
-        errors.append(f"Invalid appId '{app_id}': must be alphanumeric with hyphens or underscores")
+    elif not app_id.replace("-", "").replace("_", "").replace(".", "").isalnum():
+        errors.append(
+            f"Invalid appId '{app_id}': must be alphanumeric with dots, hyphens, or underscores"
+        )
 
     if not data.get("name") or not isinstance(data.get("name"), str):
         errors.append("Manifest missing required string 'name'")
@@ -190,7 +193,14 @@ def validate_manifest(
                 errors.append(f"Service at index {idx} missing required 'masId'")
             if svc.get("mode") not in ("LocalOnly", "CellSingleton", "Distributed"):
                 errors.append(f"Service '{svc.get('masId')}' has invalid mode: {svc.get('mode')}")
-            if svc.get("runtime") != "Python":
+            if svc.get("runtime") not in (
+                "Python",
+                "Container",
+                "CSharp",
+                "PowerShell",
+                "Wasm",
+                "WrappedTask",
+            ):
                 errors.append(
                     f"Service '{svc.get('masId')}' has unsupported runtime: {svc.get('runtime')}"
                 )
@@ -384,8 +394,10 @@ def _copy_clean_tree(src: Path, dst: Path) -> None:
         "dist",
         "build",
         ".pytest_cache",
+        ".ruff_cache",
         ".sprout",
         ".agents",
+        "app_data",
         "dist_test",
     )
     shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore)

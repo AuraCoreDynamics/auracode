@@ -1,5 +1,5 @@
-# BLACK Framework v1.0 Declarative Registry
-schema_version: "1.0.0"
+# BLACK Framework v1.1 Declarative Registry
+schema_version: "1.1.0"
 framework_name: "black-framework"
 
 normative_precedence_hierarchy:

@@ -14,12 +14,40 @@ class _DefaultGroup(click.Group):
     """A Click group that invokes the REPL when no subcommand is given."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        # If no args or only global options (--config), invoke the default (repl).
-        # But if a known subcommand is present, let Click handle it normally.
-        not_subcommand = args and args[0].startswith("-")
-        excluded = ("--help", "--version")
-        if not args or (not_subcommand and args[0] not in excluded):
-            args = ["repl"] + args
+        excluded = ("--help", "-h", "--version")
+        if any(a in excluded for a in args) and not args[0:1] == ["repl"]:
+            # If user asked for top-level --help/--version or subcommand --help, do not rewrite
+            first_non_opt = None
+            idx = 0
+            while idx < len(args):
+                tok = args[idx]
+                if tok == "--config":
+                    idx += 2
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                first_non_opt = tok
+                break
+            if first_non_opt is None or first_non_opt in self.commands:
+                return super().parse_args(ctx, args)
+
+        first_non_opt = None
+        insert_idx = len(args)
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
+            if tok == "--config":
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            first_non_opt = tok
+            insert_idx = idx
+            break
+        if not args or first_non_opt is None or first_non_opt not in self.commands:
+            args = [*args[:insert_idx], "repl", *args[insert_idx:]]
         return super().parse_args(ctx, args)
 
 
@@ -116,12 +144,12 @@ def mcp(ctx: click.Context) -> None:
 
 @main.command()
 @click.option("--port", default=8741, help="Port for API shim server")
-@click.option("--host", default="0.0.0.0", help="Bind address")
+@click.option("--host", default="127.0.0.1", help="Bind address (default loopback 127.0.0.1)")
 @click.pass_context
 def serve(ctx: click.Context, port: int, host: str) -> None:
     """Start the OpenAI-compatible API shim server (Standalone offline mode)."""
     try:
-        import aiohttp.web as web  # noqa: F401
+        import aiohttp.web as web
     except ImportError:
         click.echo("Error: API shim requires 'aiohttp'. Install with: pip install auracode[api]")
         raise SystemExit(1)
@@ -155,8 +183,6 @@ def serve(ctx: click.Context, port: int, host: str) -> None:
 
     async def on_shutdown(_app: web.Application) -> None:
         await registrar.stop()
-
-    import aiohttp.web as web
 
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
@@ -241,7 +267,7 @@ def ui(
     """Launch the Unified AuraCode | BLACK Supervisory Oversight Workbench."""
     if legacy_mission_deck:
         try:
-            import aiohttp.web as web  # noqa: F401
+            import aiohttp.web as web
         except ImportError:
             click.echo(
                 "Error: Legacy Mission Command UI requires 'aiohttp'. "
@@ -264,8 +290,6 @@ def ui(
 
         if open_browser:
             webbrowser.open(ui_url)
-
-        import aiohttp.web as web
 
         web.run_app(app, host=host, port=port)
         return

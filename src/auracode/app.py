@@ -164,7 +164,7 @@ def create_application(
                 task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
             else:
                 _aio.run(default_backend.set_active_analyzer(prefs.active_analyzer))
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("app.create_application_error", exc_info=True)
             pass  # Non-critical — analyzer preference is best-effort
 
@@ -177,7 +177,7 @@ def create_application(
         from auracode.shim.event_bus import MissionEventBus
 
         event_bus = MissionEventBus()
-    except Exception as ex:  # noqa: F841
+    except Exception:
         log.debug("app.event_bus_not_available", exc_info=True)
 
     # Create engine (needs a backend — use a stub if none available)

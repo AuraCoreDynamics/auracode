@@ -257,8 +257,9 @@ def test_graph_cluster_default_and_spaghetti_mode_toggle(browser_driver, seeded_
     # Switch to Spaghetti Monster (Full AST) mode
     spaghetti_btn.click()
     WebDriverWait(browser_driver, 5).until(
-        lambda d: "active"
-        in (d.find_element(By.ID, "btn-spaghetti-mode").get_attribute("class") or "")
+        lambda d: (
+            "active" in (d.find_element(By.ID, "btn-spaghetti-mode").get_attribute("class") or "")
+        )
     )
     raw_mod_nodes = browser_driver.find_elements(
         By.CSS_SELECTOR, '#nodes-layer g[data-node-kind="MODULE"]'
@@ -337,6 +338,7 @@ def test_gui_create_effort_and_epic_modals(browser_driver, seeded_workbench_serv
         lambda d: "open" not in modal_epic.get_attribute("class")
     )
     WebDriverWait(browser_driver, 5).until(
-        lambda d: "Cross-Mesh Unified Telemetry Fabric"
-        in d.find_element(By.ID, "epics-table-body").text
+        lambda d: (
+            "Cross-Mesh Unified Telemetry Fabric" in d.find_element(By.ID, "epics-table-body").text
+        )
     )

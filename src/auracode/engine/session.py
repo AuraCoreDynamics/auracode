@@ -31,6 +31,14 @@ class SessionManager:
         """Retrieve an existing session, or None if not found."""
         return self._sessions.get(session_id)
 
+    def register(self, ctx: SessionContext) -> SessionContext:
+        """Register or preserve a caller-supplied SessionContext."""
+        existing = self._sessions.get(ctx.session_id)
+        if existing is not None:
+            return existing
+        self._sessions[ctx.session_id] = ctx
+        return ctx
+
     def prepare_messages(
         self,
         session_id: str,

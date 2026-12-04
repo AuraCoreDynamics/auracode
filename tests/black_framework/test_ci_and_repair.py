@@ -173,3 +173,267 @@ def test_pre_push_hook_install_and_bypass_audit(tmp_path: Path, monkeypatch) -> 
     assert audit_file.is_file()
     rec = json.loads(audit_file.read_text(encoding="utf-8").strip())
     assert rec["reason"] == "BLACK_CI_BYPASS=1"
+
+
+def test_security_scan_pure_stdlib() -> None:
+    """Verify security_scan.py imports only Python standard library modules."""
+    import ast
+
+    import black_framework.security_scan as security_scan
+
+    source = Path(security_scan.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".", 1)[0])
+    non_stdlib = imported - sys.stdlib_module_names
+    assert not non_stdlib, f"Non-stdlib imports in security_scan.py: {sorted(non_stdlib)}"
+
+
+def test_security_scan_policy_offline_advisories_and_doctor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify KI-002 cross-cutting dependency discovery, offline CVE matching, ignores, CI detection, CLI, and doctor."""
+    from black_framework.cli import main as black_cli
+    from black_framework.doctor import run_doctor
+    from black_framework.security_scan import discover_project_dependencies, run_cve_scan
+
+    advisories_path = tmp_path / "advisories.json"
+    advisories_path.write_text(
+        json.dumps(
+            {
+                "advisories": [
+                    {
+                        "id": "CVE-2026-0001",
+                        "ecosystem": "python",
+                        "package": "requests",
+                        "fixed_version": "2.32.4",
+                        "severity": "critical",
+                        "summary": "Critical issue in requests",
+                    },
+                    {
+                        "id": "CVE-2026-0002",
+                        "ecosystem": "dotnet",
+                        "package": "Newtonsoft.Json",
+                        "fixed_version": "13.0.3",
+                        "severity": "medium",
+                        "summary": "Medium issue in Newtonsoft.Json",
+                    },
+                    {
+                        "id": "CVE-2026-0003",
+                        "ecosystem": "node",
+                        "package": "lodash",
+                        "fixed_version": "4.17.21",
+                        "severity": "high",
+                        "summary": "High issue in lodash",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    (tmp_path / "pyproject.toml").write_text(
+        """[project]
+name = "sample-polyglot"
+version = "0.1.0"
+dependencies = ["requests==2.31.0"]
+
+[tool.black.security]
+fail_on_severity = "high"
+ignore_ids = ["CVE-2026-0003"]
+offline_advisories_file = "advisories.json"
+require_ci_scan = true
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "App.csproj").write_text(
+        """<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.1" />
+  </ItemGroup>
+</Project>
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "sample-web", "dependencies": {"lodash": "4.17.20"}}),
+        encoding="utf-8",
+    )
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    (wf_dir / "security.yml").write_text(
+        """name: security
+on: [push]
+jobs:
+  cve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.28.0
+""",
+        encoding="utf-8",
+    )
+
+    ecosystems, deps = discover_project_dependencies(tmp_path)
+    assert set(ecosystems) == {"python", "dotnet", "node"}
+    assert {d["name"] for d in deps} >= {"requests", "Newtonsoft.Json", "lodash"}
+
+    exit_code, report = run_cve_scan(tmp_path, offline=True)
+    assert exit_code == 1
+    assert report["status"] == "FAIL"
+    assert report["config_source"] == "pyproject.toml:[tool.black.security]"
+    assert report["ci_cve_step_present"] is True
+    assert [v["id"] for v in report["ignored_vulnerabilities"]] == ["CVE-2026-0003"]
+    assert {v["id"] for v in report["vulnerabilities"]} == {"CVE-2026-0001", "CVE-2026-0002"}
+
+    # Ignore critical CVE and ensure medium-only passes when fail_on_severity='high'
+    (tmp_path / ".black-security.json").write_text(
+        json.dumps(
+            {
+                "fail_on_severity": "high",
+                "ignore_ids": ["CVE-2026-0001", "CVE-2026-0003"],
+                "offline_advisories_file": "advisories.json",
+                "require_ci_scan": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_rc = black_cli(["cve-scan", "--root", str(tmp_path), "--offline", "--json"])
+    assert cli_rc == 0
+    cli_data = json.loads(capsys.readouterr().out)
+    assert cli_data["status"] == "PASS"
+    assert cli_data["config_source"] == ".black-security.json"
+    assert cli_data["summary_counts"]["medium"] == 1
+
+    # doctor includes Check #8 Dependency & CVE Hygiene
+    doc_rc, doc_report = run_doctor(root=tmp_path)
+    assert doc_rc in (0, 1)
+    checks = {c["name"]: c for c in doc_report["checks"]}
+    assert "Dependency & CVE Hygiene" in checks
+    assert checks["Dependency & CVE Hygiene"]["ok"] is True
+
+
+def test_ci_parser_accepts_cve_scanner_actions(tmp_path: Path) -> None:
+    """Ensure ci_parser recognizes Trivy and pip-audit GitHub Actions without failing closed."""
+    pytest.importorskip("yaml")
+    wf = tmp_path / "security.yml"
+    wf.write_text(
+        """name: security
+on: [push]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: pypa/gh-action-pip-audit@v1.1.0
+      - name: Run BLACK CVE scan
+        run: black cve-scan --offline --json
+""",
+        encoding="utf-8",
+    )
+    jobs = WorkflowParser().parse_file(wf)
+    assert len(jobs) == 1
+    assert any("black cve-scan" in s.run for s in jobs[0].steps)
+
+
+def test_preflight_allows_posix_guarded_symlink_and_flags_unguarded(tmp_path: Path) -> None:
+    """Portability gate allows symlink_to inside os.name != 'nt' guards and still flags unguarded calls."""
+    safe_dir = tmp_path / "safe"
+    (safe_dir / "src").mkdir(parents=True)
+    (safe_dir / "src" / "safe_posix.py").write_text(
+        """import os
+from pathlib import Path
+
+def link_safe(src: Path, dst: Path) -> None:
+    if os.name != "nt":
+        dst.symlink_to(src)
+""",
+        encoding="utf-8",
+    )
+    safe_code, safe_issues, _ = run_preflight(safe_dir, phase=1)
+    assert safe_code == 0
+    assert not any("[PORTABILITY]" in f for f in safe_issues)
+
+    unsafe_dir = tmp_path / "unsafe"
+    (unsafe_dir / "src").mkdir(parents=True)
+    (unsafe_dir / "src" / "unsafe_portability.py").write_text(
+        """import os
+
+def link_unsafe(src: str, dst: str) -> None:
+    os.symlink(src, dst)
+""",
+        encoding="utf-8",
+    )
+    unsafe_code, unsafe_issues, _ = run_preflight(unsafe_dir, phase=1)
+    assert unsafe_code == 1
+    assert any("[PORTABILITY]" in f for f in unsafe_issues)
+
+
+def test_parity_ignores_nested_subparsers(tmp_path: Path) -> None:
+    """CLI extractor captures top-level subcommands while ignoring nested subparsers like `clean app`."""
+    from black_framework.parity import _extract_cli_commands_from_ast
+
+    cli_file = tmp_path / "cli_sample.py"
+    cli_file.write_text(
+        """import argparse
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("install")
+    clean_parser = sub.add_parser("clean")
+    clean_sub = clean_parser.add_subparsers(dest="clean_target")
+    clean_sub.add_parser("app")
+    clean_sub.add_parser("cache")
+    return parser
+""",
+        encoding="utf-8",
+    )
+    commands = _extract_cli_commands_from_ast(cli_file, tmp_path)
+    assert sorted(c["name"] for c in commands) == ["clean", "install"]
+
+
+def test_taskgroup_linter_extracts_stdlib_http_handler_routes(tmp_path: Path) -> None:
+    """Contract differ extracts BaseHTTPRequestHandler `path ==` and `path in (...)` routes."""
+    from black_framework.taskgroup_linter import diff_contracts, extract_code_routes
+
+    server_py = tmp_path / "server.py"
+    server_py.write_text(
+        """from urllib.parse import urlparse
+
+class Handler:
+    def do_GET(self) -> None:
+        path = urlparse(self.path).path
+        if path in ("/health", "/healthz"):
+            return
+        if path == "/openapi.json":
+            return
+""",
+        encoding="utf-8",
+    )
+    routes = extract_code_routes(tmp_path)
+    assert {"/health", "/healthz", "/openapi.json"}.issubset(routes.keys())
+
+    spec = tmp_path / "openapi.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "openapi": "3.0.3",
+                "paths": {
+                    "/health": {"get": {}},
+                    "/healthz": {"get": {}},
+                    "/openapi.json": {"get": {}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, issues = diff_contracts(tmp_path, spec)
+    assert code == 0
+    assert issues == []

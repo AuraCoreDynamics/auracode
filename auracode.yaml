@@ -1,8 +1,8 @@
 # AuraCode default configuration
-# Override by placing a copy at ~/.config/auracode/auracode.yaml
+# Override by placing a copy at ~/.auracode.yaml (or pass --config <path>)
 
-# Path to an AuraRouter config (if using AuraRouter as backend)
-router_config_path: C:/auragrid_dev/apps/aurarouter/auraconfig.yaml
+# Optional path to an AuraRouter config (if using AuraRouter as backend)
+router_config_path: null
 
 # Adapter used when none is specified
 default_adapter: opencode

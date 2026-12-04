@@ -137,13 +137,14 @@ async def handle_chat(ws: web.WebSocketResponse, data: dict, engine) -> None:
     finally:
         _cancel_flags.pop(request_id, None)
 
-    # Extract AuraRouter telemetry from the last routed stream result (fail-safe).
+    # Extract AuraRouter telemetry and model used from the last routed stream result (fail-safe).
     aura_routing_context: dict | None = None
     try:
         router = getattr(engine, "router", None)
         if router is not None:
             last_result = router.get_last_stream_result()
             if last_result is not None:
+                model_used = getattr(last_result, "model_used", None) or model_used
                 rc = getattr(last_result, "routing_context", None)
                 if rc is not None:
                     aura_routing_context = {
@@ -151,7 +152,7 @@ async def handle_chat(ws: web.WebSocketResponse, data: dict, engine) -> None:
                         "simulated_cost_avoided": float(rc.get("simulated_cost_avoided", 0.0)),
                         "complexity_score": int(rc.get("complexity_score", 0)),
                     }
-    except Exception as ex:  # noqa: F841
+    except Exception:
         log.debug("shim.ide_websocket.handle_chat_error", exc_info=True)
         pass  # telemetry is best-effort; never crash the WS handler
 
@@ -167,7 +168,7 @@ def handle_cancel(data: dict) -> None:
     """Set the cancellation flag for an in-progress request."""
     try:
         cancel = CancelRequest.model_validate(data)
-    except Exception as ex:  # noqa: F841
+    except Exception:
         log.debug("shim.ide_websocket.handle_cancel_error", exc_info=True)
         return
     event = _cancel_flags.get(cancel.request_id)
@@ -180,7 +181,7 @@ def handle_tool_response(data: dict) -> None:
     """Resolve a pending tool future from an IDE tool response."""
     try:
         resp = ToolResponse.model_validate(data)
-    except Exception as ex:  # noqa: F841
+    except Exception:
         log.debug("shim.ide_websocket.handle_tool_response_error", exc_info=True)
         return
 
@@ -215,6 +216,10 @@ async def handle_act(ws: web.WebSocketResponse, data: dict, engine) -> None:
         request_id=uuid.uuid4().hex,
         intent=RequestIntent.GENERATE_CODE,
         prompt=req.prompt,
+        context=SessionContext(
+            session_id="ide-act",
+            working_directory=req.workspace or ".",
+        ),
         adapter_name="ide-websocket",
     )
 
@@ -250,7 +255,17 @@ async def handle_resolve_conflict(ws: web.WebSocketResponse, data: dict, engine)
         return
 
     resolver = MergeConflictResolver(engine)
-    target_path = Path(req.workspace) / req.file_path
+    workspace_base = Path(req.workspace).resolve()
+    target_path = (workspace_base / req.file_path).resolve()
+    try:
+        target_path.relative_to(workspace_base)
+    except ValueError:
+        err = ServerError(
+            message=f"Conflict file path '{req.file_path}' escapes workspace",
+            code="path_traversal_rejected",
+        )
+        await ws.send_json(err.model_dump())
+        return
     success, msg = await resolver.resolve_file(target_path)
     await ws.send_json(
         {
@@ -309,7 +324,7 @@ async def ide_websocket_handler(request: web.Request) -> web.WebSocketResponse:
             if raw_msg.type == WSMsgType.TEXT:
                 try:
                     data = raw_msg.json()
-                except Exception as ex:  # noqa: F841
+                except Exception:
                     log.debug("shim.ide_websocket.ide_websocket_handler_error", exc_info=True)
                     err = ServerError(message="Invalid JSON", code="invalid_json")
                     await ws.send_json(err.model_dump())

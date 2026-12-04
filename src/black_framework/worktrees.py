@@ -11,6 +11,13 @@ from black_framework.preflight_audit import run_preflight
 from black_framework.store import BlackStore, _utc_now
 
 
+def _validate_safe_id(value: str, label: str) -> str:
+    """Validate that an identifier contains only safe path characters."""
+    if not value or not re.fullmatch(r"[A-Za-z0-9._-]+", value) or ".." in value:
+        raise ValueError(f"Unsafe {label}: {value!r}")
+    return value
+
+
 def _run_git(args: list[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -48,6 +55,8 @@ def create_wave_worktree(
         raise RuntimeError(f"Unable to resolve git base_ref '{base_ref}' in {repo}")
     base_sha = head_res.stdout.strip()
 
+    _validate_safe_id(effort_id, "effort_id")
+    _validate_safe_id(tg_id, "tg_id")
     store = BlackStore(black_home)
     worktree_dir = store.home / "worktrees" / effort_id / tg_id
     lock_file = store.home / "locks" / f"{effort_id}_{tg_id}.sha256.json"
@@ -113,6 +122,8 @@ def verify_wave_worktree(
     black_home: Path | str | None = None,
 ) -> dict[str, Any]:
     """Verify Rule 12/17 SHA-256 test lock, Layer-2 write-masks, and AST preflight in worktree."""
+    _validate_safe_id(effort_id, "effort_id")
+    _validate_safe_id(tg_id, "tg_id")
     store = BlackStore(black_home)
     with store._connect(write=False) as conn:
         row = conn.execute(
@@ -382,11 +393,17 @@ def synthesize_and_record_turn(
     )
     diff_res = _run_git(diff_cmd, worktree_dir)
     changed_files: set[str] = set()
+    is_porcelain = diff_cmd[0] == "status"
     for ln in diff_res.stdout.splitlines():
-        clean = ln.strip()
-        if clean.startswith(("+", "-", "M ", "A ", "D ", "??")):
-            clean = clean[2:].strip()
-        clean = clean.replace("\\", "/")
+        if not ln.strip():
+            continue
+        if is_porcelain and len(ln) >= 4 and ln[2] == " ":
+            clean = ln[3:].strip()
+            if " -> " in clean:
+                clean = clean.split(" -> ", 1)[1].strip()
+        else:
+            clean = ln.strip()
+        clean = clean.strip('"').replace("\\", "/")
         if clean:
             changed_files.add(clean)
 

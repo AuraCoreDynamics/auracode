@@ -33,7 +33,7 @@ def discover_adapters(registry: AdapterRegistry) -> None:
         module_name = module_info.name
         try:
             module = importlib.import_module(module_name)
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("adapters.loader.discover_adapters_error", exc_info=True)
             logger.warning(
                 "adapter_import_failed",
@@ -53,7 +53,7 @@ def discover_adapters(registry: AdapterRegistry) -> None:
         try:
             register_fn(registry)
             logger.info("adapter_registered", module=module_name)
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("adapters.loader.discover_adapters_error", exc_info=True)
             logger.warning(
                 "adapter_register_failed",

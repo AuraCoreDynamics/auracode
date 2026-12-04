@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Pre-Dispatch Task Group Linter & Phase 0 Contract Differ (v1.0).
+"""BLACK Framework Pre-Dispatch Task Group Linter & Phase 0 Contract Differ (v1.1).
 
 Provides:
   1. Pre-dispatch static verification of Task Group Markdown + Hybrid black-manifest + scoring.json:
@@ -162,15 +162,40 @@ def _extract_produces_consumes_edges(md_text: str) -> tuple[set[str], set[tuple[
     if manifest and isinstance(manifest.get("task_groups"), list):
         nodes: set[str] = set()
         edges: set[tuple[str, str]] = set()
+        artifact_producers: dict[str, list[str]] = {}
+        artifact_consumers: dict[str, list[str]] = {}
         for tg in manifest["task_groups"]:
             tid = str(tg.get("tg_id", "")).strip()
             if not tid:
                 continue
             nodes.add(tid)
+        for tg in manifest["task_groups"]:
+            tid = str(tg.get("tg_id", "")).strip()
+            if not tid:
+                continue
             for prod in tg.get("produces", []):
-                edges.add((tid, str(prod).strip()))
+                p_str = str(prod).strip()
+                if not p_str:
+                    continue
+                if p_str in nodes or TG_REF_RE.fullmatch(p_str):
+                    if p_str != tid:
+                        edges.add((tid, p_str))
+                else:
+                    artifact_producers.setdefault(p_str, []).append(tid)
             for cons in tg.get("consumes", []):
-                edges.add((str(cons).strip(), tid))
+                c_str = str(cons).strip()
+                if not c_str:
+                    continue
+                if c_str in nodes or TG_REF_RE.fullmatch(c_str):
+                    if c_str != tid:
+                        edges.add((c_str, tid))
+                else:
+                    artifact_consumers.setdefault(c_str, []).append(tid)
+        for art_name, producers in artifact_producers.items():
+            for prod_tid in producers:
+                for cons_tid in artifact_consumers.get(art_name, []):
+                    if prod_tid != cons_tid:
+                        edges.add((prod_tid, cons_tid))
         return nodes, edges
 
     nodes = set()
@@ -591,13 +616,20 @@ PY_HTTP_CALL_RE = re.compile(
     r"""\.\s*(get|post|put|delete|patch)\s*\(\s*f?["'](\/(?:cell|api|health|ready)[^"'\s)]*)["']""",
     re.IGNORECASE,
 )
+PY_HANDLER_EQ_RE = re.compile(
+    r"""(?:method\s*==\s*["'](GET|POST|PUT|DELETE|PATCH)["'].*?)?\b(?:path|req_path)\s*==\s*["'](\/(?:cell|api|health|ready|mcp|openapi)[^"'\s]*)["']"""
+)
+PY_HANDLER_IN_RE = re.compile(
+    r"""(?:method\s*==\s*["'](GET|POST|PUT|DELETE|PATCH)["'].*?)?\b(?:path|req_path)\s+in\s*\(([^)]+)\)"""
+)
+PY_QUOTED_ROUTE_RE = re.compile(r"""["'](\/(?:cell|api|health|ready|mcp|openapi)[^"'\s]*)["']""")
 CS_ROUTE_CONST_RE = re.compile(
     r"""(?:const\s+string|static\s+readonly\s+string)\s+\w+\s*=\s*["'](\/(?:cell|api|health|ready)[^"']*)["']""",
 )
 
 
 def extract_code_routes(root: Path) -> dict[str, set[str]]:
-    """Extract {normalized_route: {HTTP_VERBS}} from Python SDK clients and C# route constants."""
+    """Extract {normalized_route: {HTTP_VERBS}} from Python SDK clients, stdlib HTTP servers, and C# route constants."""
     routes: dict[str, set[str]] = {}
     if not root.exists():
         return routes
@@ -610,6 +642,15 @@ def extract_code_routes(root: Path) -> dict[str, set[str]]:
             clean = raw_path.split("?")[0]
             norm = re.sub(r"\{[^}]+\}", "{param}", clean)
             routes.setdefault(norm, set()).add(verb.upper())
+        for verb, raw_path in PY_HANDLER_EQ_RE.findall(text):
+            clean = raw_path.split("?")[0]
+            norm = re.sub(r"\{[^}]+\}", "{param}", clean)
+            routes.setdefault(norm, set()).add(verb.upper() if verb else "ANY")
+        for verb, tuple_body in PY_HANDLER_IN_RE.findall(text):
+            for raw_path in PY_QUOTED_ROUTE_RE.findall(tuple_body):
+                clean = raw_path.split("?")[0]
+                norm = re.sub(r"\{[^}]+\}", "{param}", clean)
+                routes.setdefault(norm, set()).add(verb.upper() if verb else "ANY")
 
     for cs in sorted(root.rglob("*.cs")):
         if any(p in {".git", "bin", "obj"} or p.endswith(".Tests") for p in cs.parts):
@@ -666,7 +707,7 @@ def diff_contracts(code_root: Path, openapi_path: Path) -> tuple[int, list[str]]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework Pre-Dispatch Plan Linter & Contract Differ (v1.0)"
+        description="BLACK Framework Pre-Dispatch Plan Linter & Contract Differ (v1.1)"
     )
     parser.add_argument(
         "--taskgroup", type=Path, required=True, help="Path to Task Group .md document"

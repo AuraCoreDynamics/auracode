@@ -94,6 +94,8 @@ class CatalogRegistrar:
 
     async def deregister(self) -> None:
         """Deregister from AuraRouter catalog."""
+        if self._aurarouter_url is None:
+            return
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 await client.post(

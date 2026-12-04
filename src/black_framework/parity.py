@@ -1,4 +1,4 @@
-"""Deterministic Code-vs-Docs Capability Catalog & WAL Parity Scanner (v1.0).
+"""Deterministic Code-vs-Docs Capability Catalog & WAL Parity Scanner (v1.1).
 
 Extracts a structured Code Capability Catalog (AST CLI commands, modules, schemas,
 packs, test function counts, version declarations, and root script hygiene) and
@@ -47,11 +47,35 @@ def _extract_cli_commands_from_ast(cli_file: Path, repo_root: Path) -> list[dict
     except SyntaxError:
         return []
 
+    child_parser_vars: set[str] = set()
+    nested_subparser_vars: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            target_var = node.targets[0].id
+            if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
+                if node.value.func.attr == "add_parser":
+                    child_parser_vars.add(target_var)
+                elif (
+                    node.value.func.attr == "add_subparsers"
+                    and isinstance(node.value.func.value, ast.Name)
+                    and node.value.func.value.id in child_parser_vars
+                ):
+                    nested_subparser_vars.add(target_var)
+
     commands: list[dict[str, Any]] = []
     seen: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "add_parser" and node.args:
+                if (
+                    isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in nested_subparser_vars
+                ):
+                    continue
                 first_arg = node.args[0]
                 if isinstance(first_arg, ast.Constant) and isinstance(first_arg.value, str):
                     cmd_name = first_arg.value.strip()

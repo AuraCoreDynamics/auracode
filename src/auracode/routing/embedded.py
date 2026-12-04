@@ -292,7 +292,9 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         )
 
         # --- Artifact execution for actionable intents ----------------
-        if intent in ACTIONABLE_INTENTS and route_result:
+        defer_artifacts = bool((options or {}).get("_defer_artifact_execution"))
+        allow_write = (options or {}).get("permissions", {}).get("allow_file_write", True)
+        if intent in ACTIONABLE_INTENTS and route_result and not defer_artifacts and allow_write:
             payload = parse_artifact_payload(route_result.content)
             if payload and payload.modifications:
                 working_dir = context.working_directory if context else "."
@@ -351,7 +353,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
                 and self._fabric is not None
                 and bool(self._config_loader.config)
             )
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded.health_check_error", exc_info=True)
             return False
 
@@ -359,7 +361,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         """Return the active analyzer ID from the config loader, or None."""
         try:
             return self._config_loader.get_active_analyzer()
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded._get_active_analyzer_id_error", exc_info=True)
             return None
 
@@ -411,17 +413,31 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         # Attempt true streaming via execute_stream.
         if hasattr(self._fabric, "execute_stream"):
             try:
-                stream = self._fabric.execute_stream(role, full_prompt)
-                # execute_stream may be sync iterator — run chunks in thread.
-                sentinel = object()
-                it = iter(stream)
+                import inspect
+
+                sig = inspect.signature(self._fabric.execute_stream)
+                if "options" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    stream = self._fabric.execute_stream(role, full_prompt, options=route_options)
+                else:
+                    stream = self._fabric.execute_stream(role, full_prompt)
+
                 collected: list[str] = []
-                while True:
-                    chunk = await asyncio.to_thread(next, it, sentinel)
-                    if chunk is sentinel:
-                        break
-                    collected.append(chunk)
-                    yield chunk
+                if hasattr(stream, "__aiter__"):
+                    async for chunk in stream:
+                        collected.append(chunk)
+                        yield chunk
+                else:
+                    # execute_stream may be sync iterator — run chunks in thread.
+                    sentinel = object()
+                    it = iter(stream)
+                    while True:
+                        chunk = await asyncio.to_thread(next, it, sentinel)
+                        if chunk is sentinel:
+                            break
+                        collected.append(chunk)
+                        yield chunk
                 # Store metadata after stream is exhausted.
                 model_used = (self._config_loader.get_role_chain(role) or ["unknown"])[0]
                 self._last_stream_result = RouteResult(
@@ -430,7 +446,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
                     metadata={"analyzer_used": self._get_active_analyzer_id()},
                 )
                 return
-            except Exception as ex:  # noqa: F841
+            except Exception:
                 log.debug("routing.embedded.route_stream_error", exc_info=True)
                 log.debug(
                     "embedded.stream_fallback", reason="execute_stream failed, using execute()"
@@ -482,7 +498,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
                         )
                     )
             return result
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded.list_services_error", exc_info=True)
             return []
 
@@ -507,7 +523,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
                         )
                     )
             return result
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded.list_analyzers_error", exc_info=True)
             return []
 
@@ -529,7 +545,7 @@ class EmbeddedRouterBackend(BaseRouterBackend):
                 capabilities=data.get("capabilities", []),
                 is_active=True,
             )
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded.get_active_analyzer_error", exc_info=True)
             return None
 
@@ -538,6 +554,6 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         try:
             self._config_loader.set_active_analyzer(analyzer_id)
             return True
-        except Exception as ex:  # noqa: F841
+        except Exception:
             log.debug("routing.embedded.set_active_analyzer_error", exc_info=True)
             return False

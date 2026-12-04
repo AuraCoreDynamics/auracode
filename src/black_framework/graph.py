@@ -262,7 +262,12 @@ class ArchitectureGraph:
     # Graph Algorithms (Tarjan, Kahn, DFS Reachability, CPM, Collisions)
     # -------------------------------------------------------------------------
 
-    def detect_cycles(self, edge_kinds: list[EdgeKind | str] | None = None) -> list[list[str]]:
+    def detect_cycles(
+        self,
+        edge_kinds: list[EdgeKind | str] | None = None,
+        *,
+        include_lazy: bool = False,
+    ) -> list[list[str]]:
         """Detect directed cycles in the graph using DFS recursion stack."""
         kinds_set = (
             {k.value if isinstance(k, EdgeKind) else str(k) for k in edge_kinds}
@@ -281,6 +286,8 @@ class ArchitectureGraph:
             path.append(node_id)
 
             for e in self._out_edges.get(node_id, []):
+                if not include_lazy and e.metadata.get("lazy"):
+                    continue
                 e_kind = e.kind.value if isinstance(e.kind, EdgeKind) else str(e.kind)
                 if kinds_set is not None and e_kind not in kinds_set:
                     continue
@@ -985,7 +992,6 @@ def build_codebase_graph(
         "concurrent",
         "queue",
         "abc",
-        "typing_extensions",
         "builtins",
         "platform",
         "signal",
@@ -1102,12 +1108,43 @@ def build_codebase_graph(
                 sym_map[item.name] = sym_id
 
     # Pass 3: Extract Inter-Module Imports and Symbol Calls
+    def _is_type_checking_guard(test_node: ast.AST) -> bool:
+        if isinstance(test_node, ast.Name) and test_node.id == "TYPE_CHECKING":
+            return True
+        if isinstance(test_node, ast.Attribute) and test_node.attr == "TYPE_CHECKING":
+            return True
+        return isinstance(test_node, ast.Constant) and test_node.value is False
+
+    def _iter_import_nodes(stmts: list[ast.stmt], *, in_func: bool = False):
+        for stmt in stmts:
+            if isinstance(stmt, ast.Import | ast.ImportFrom):
+                yield stmt, in_func
+            elif isinstance(stmt, ast.If):
+                if not _is_type_checking_guard(stmt.test):
+                    yield from _iter_import_nodes(stmt.body, in_func=in_func)
+                yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+            elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+                yield from _iter_import_nodes(stmt.body, in_func=True)
+            elif isinstance(stmt, ast.ClassDef):
+                yield from _iter_import_nodes(stmt.body, in_func=in_func)
+            elif isinstance(stmt, ast.With | ast.AsyncWith | ast.For | ast.AsyncFor | ast.While):
+                yield from _iter_import_nodes(stmt.body, in_func=in_func)
+                if hasattr(stmt, "orelse") and stmt.orelse:
+                    yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+            elif isinstance(stmt, ast.Try):
+                yield from _iter_import_nodes(stmt.body, in_func=in_func)
+                for h in stmt.handlers:
+                    yield from _iter_import_nodes(h.body, in_func=in_func)
+                yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+                yield from _iter_import_nodes(stmt.finalbody, in_func=in_func)
+
     for p, rel_posix, module_id, parts, tree in parsed_files:
         module_name = ".".join(parts) if parts else p.stem
         sym_map = module_symbols.get(module_id, {})
 
-        # Imports
-        for node in ast.walk(tree):
+        # Imports (excluding TYPE_CHECKING blocks; tag function-local imports as lazy)
+        for node, is_lazy in _iter_import_nodes(getattr(tree, "body", [])):
+            edge_meta = {"lazy": True} if is_lazy else {}
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     imp_name = alias.name
@@ -1116,13 +1153,23 @@ def build_codebase_graph(
                         tgt = mod_index[imp_name]
                         if tgt != module_id:
                             graph.add_edge(
-                                Edge(source=module_id, target=tgt, kind=EdgeKind.IMPORTS)
+                                Edge(
+                                    source=module_id,
+                                    target=tgt,
+                                    kind=EdgeKind.IMPORTS,
+                                    metadata=edge_meta,
+                                )
                             )
                     elif top_name in mod_index:
                         tgt = mod_index[top_name]
                         if tgt != module_id:
                             graph.add_edge(
-                                Edge(source=module_id, target=tgt, kind=EdgeKind.IMPORTS)
+                                Edge(
+                                    source=module_id,
+                                    target=tgt,
+                                    kind=EdgeKind.IMPORTS,
+                                    metadata=edge_meta,
+                                )
                             )
                     elif not is_stdlib(top_name):
                         target_pkg = f"pkg:{top_name}"
@@ -1136,7 +1183,12 @@ def build_codebase_graph(
                                 )
                             )
                         graph.add_edge(
-                            Edge(source=module_id, target=target_pkg, kind=EdgeKind.IMPORTS)
+                            Edge(
+                                source=module_id,
+                                target=target_pkg,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
                         )
 
             elif isinstance(node, ast.ImportFrom):
@@ -1159,13 +1211,23 @@ def build_codebase_graph(
                         tgt = mod_index[resolved_mod]
                         if tgt != module_id:
                             graph.add_edge(
-                                Edge(source=module_id, target=tgt, kind=EdgeKind.IMPORTS)
+                                Edge(
+                                    source=module_id,
+                                    target=tgt,
+                                    kind=EdgeKind.IMPORTS,
+                                    metadata=edge_meta,
+                                )
                             )
                     elif top_name in mod_index:
                         tgt = mod_index[top_name]
                         if tgt != module_id:
                             graph.add_edge(
-                                Edge(source=module_id, target=tgt, kind=EdgeKind.IMPORTS)
+                                Edge(
+                                    source=module_id,
+                                    target=tgt,
+                                    kind=EdgeKind.IMPORTS,
+                                    metadata=edge_meta,
+                                )
                             )
                     elif not is_stdlib(top_name):
                         target_pkg = f"pkg:{top_name}"
@@ -1179,7 +1241,12 @@ def build_codebase_graph(
                                 )
                             )
                         graph.add_edge(
-                            Edge(source=module_id, target=target_pkg, kind=EdgeKind.IMPORTS)
+                            Edge(
+                                source=module_id,
+                                target=target_pkg,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
                         )
 
         # Calls extraction

@@ -30,7 +30,11 @@ ASSETS_DIR = SRC_DIR / "auracode" / "assets"
 TARGET_PATH = ASSETS_DIR / OUTPUT_FILENAME
 
 # AuraGrid / AuraXLM Endpoints (from env or defaults)
-AURAGRID_URL = os.environ.get("AURAGRID_ENDPOINT", "http://localhost:8200")
+_DEFAULT_XLM_HOST = os.environ.get("AURAGRID_HOST", "127.0.0.1")
+_DEFAULT_XLM_PORT = os.environ.get("AURAGRID_XLM_PORT", "8200")
+AURAGRID_URL = os.environ.get(
+    "AURAGRID_ENDPOINT", f"http://{_DEFAULT_XLM_HOST}:{_DEFAULT_XLM_PORT}"
+)
 XLM_ENDPOINT = f"{AURAGRID_URL}/mcp/message"
 
 

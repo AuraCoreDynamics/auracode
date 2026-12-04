@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from typing import Any
@@ -172,7 +173,15 @@ async def _stream_response(
     completion_id: str,
 ) -> web.StreamResponse:
     """Stream the response as Server-Sent Events, one per chunk."""
-    cors_origin = getattr(engine.config, "cors_allowed_origins", "http://localhost:*")
+    from auracode.shim.middleware import _is_loopback_origin
+
+    req_origin = (request.headers.get("Origin") or "").strip()
+    if _is_loopback_origin(req_origin):
+        cors_origin = req_origin
+    else:
+        cors_origin = getattr(engine.config, "cors_allowed_origins", "")
+        if not cors_origin or cors_origin.endswith(":*"):
+            cors_origin = f"http://{os.environ.get('AURACODE_SHIM_HOST', '127.0.0.1')}:8741"
     stream_response = web.StreamResponse(
         status=200,
         headers={
@@ -180,6 +189,7 @@ async def _stream_response(
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
             "Access-Control-Allow-Origin": cors_origin,
+            "Vary": "Origin",
         },
     )
     await stream_response.prepare(request)

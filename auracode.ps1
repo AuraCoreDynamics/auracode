@@ -7,17 +7,20 @@ function Test-ValidPython($ExePath) {
     try {
         $item = Get-Item $ExePath -ErrorAction SilentlyContinue
         if ($item.Length -eq 0) { return $false }
-        $res = & $ExePath -c "import sys; print(sys.version_info[0])" 2>$null
-        if ($LASTEXITCODE -eq 0 -and $res -match "^\d+") {
+        $res = & $ExePath -c "import sys; print(1 if sys.version_info >= (3, 12) else 0)" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $res.Trim() -eq "1") {
             return $true
         }
     } catch {}
     return $false
 }
 
-$PythonInPath = Get-Command "python.exe" -ErrorAction SilentlyContinue
-if ($PythonInPath -and (Test-ValidPython $PythonInPath.Source)) {
-    $FoundPython = $PythonInPath.Source
+$PythonsInPath = Get-Command "python.exe" -All -ErrorAction SilentlyContinue
+foreach ($CandPy in $PythonsInPath) {
+    if ($CandPy.Source -and (Test-ValidPython $CandPy.Source)) {
+        $FoundPython = $CandPy.Source
+        break
+    }
 }
 
 if (-not $FoundPython) {
@@ -40,9 +43,15 @@ if (-not $FoundPython) {
 }
 
 if (-not $FoundPython) {
-    $CheckRepoExe = Join-Path $PSScriptRoot "..\auraseed\.bootstrapped_python\python.exe"
-    if (Test-ValidPython $CheckRepoExe) {
-        $FoundPython = $CheckRepoExe
+    $SeedCandidates = @(
+        (Join-Path $PSScriptRoot "..\auraseed\.bootstrapped_python\python.exe"),
+        (Join-Path $env:LOCALAPPDATA "AuraSeed\base_python\python.exe")
+    )
+    foreach ($CheckRepoExe in $SeedCandidates) {
+        if (Test-ValidPython $CheckRepoExe) {
+            $FoundPython = $CheckRepoExe
+            break
+        }
     }
 }
 

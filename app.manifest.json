@@ -2,7 +2,7 @@
   "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
   "appId": "auracode",
   "name": "AuraCode - Unified DevSecOps & BLACK Deterministic Engineering Plane",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Unified terminal-native AI coding assistant, deterministic BLACK execution & architecture graph engine, and supervisory oversight workbench.",
   "websiteUrl": "https://github.com/AuraCoreDynamics/auracode",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/auracode.git",
@@ -13,9 +13,11 @@
       "mode": "LocalOnly",
       "runtime": "Python",
       "pythonConfig": {
+        "scriptPath": "src/black_framework/cli.py",
         "pythonExecutable": "python",
         "arguments": "-m black_framework.cli ui --port 8765",
-        "managedVenv": "sprout-auracode"
+        "managedVenv": "sprout-auracode",
+        "managedVenvName": "sprout-auracode"
       }
     }
   ],

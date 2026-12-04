@@ -56,6 +56,7 @@ black project configure --project <slug> \
 
 ```bash
 black ci-plan --root "<repo_path>" --json
+black cve-scan --root "<repo_path>" [--offline] [--require-ci-scan] --json
 black install-hooks --root "<repo_path>"
 black repair-check --root "<repo_path>" --fix
 black repair-check --diff-file "<patch.diff>"
@@ -67,7 +68,7 @@ black synthesize-commit --repo "<repo_path>" [--all] --json
 
 ## 4. Continuous Runtime Telemetry (`ops.*`) & Supervisory Bug Triage
 
-Ingest canonical `ops.logs.error`, `ops.lifecycle.crash`, and `ops.perf.anomaly` payloads identically from Tier-2 IPC (`AURAGRID_LOCAL_URL`) or `.sprout/events/events.sqlite`:
+Ingest canonical `ops.logs.error`, `ops.lifecycle.crash`, `ops.perf.anomaly`, and `ops.audit.security` payloads identically from Tier-2 IPC (`AURAGRID_LOCAL_URL`) or `.sprout/events/events.sqlite`:
 
 ```bash
 black ops-ingest --project <slug> [--repo <path>] [--ipc-url <url>] [--sprout-db <db>] [--events-file <events.jsonl>] [--policy SUPERVISED|BOUNDED_AUTONOMOUS] --json

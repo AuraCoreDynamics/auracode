@@ -210,7 +210,17 @@ class EpicOrchestrator:
                     repo_path = Path(r)
                     if repo_path.is_dir():
                         report = scan_code_doc_parity(repo_path, black_home=self.store.home)
-                        parity_reports[p_slug] = report
+                        if p_slug not in parity_reports:
+                            parity_reports[p_slug] = report
+                        else:
+                            existing_rep = parity_reports[p_slug]
+                            by_repo = existing_rep.setdefault("repos", [existing_rep.copy()])
+                            by_repo.append(report)
+                            existing_rep["disparities_count"] = int(
+                                existing_rep.get("disparities_count", 0)
+                            ) + int(
+                                report.get("disparities_count", report.get("disparity_count", 0))
+                            )
                         total_disparities += int(
                             report.get("disparities_count", report.get("disparity_count", 0))
                         )
@@ -242,8 +252,13 @@ class EpicOrchestrator:
         handoffs_dir = self.store.home / "epics" / e_slug / "handoffs"
         handoffs_dir.mkdir(parents=True, exist_ok=True)
 
-        filename = f"handoff_{from_project}_to_{to_project}_{_utc_now()[:10]}.json"
-        handoff_path = handoffs_dir / filename
+        import re
+
+        safe_from = re.sub(r"[^A-Za-z0-9._-]+", "_", from_project).strip("._-") or "from"
+        safe_to = re.sub(r"[^A-Za-z0-9._-]+", "_", to_project).strip("._-") or "to"
+        filename = f"handoff_{safe_from}_to_{safe_to}_{_utc_now()[:10]}.json"
+        handoff_path = (handoffs_dir / filename).resolve()
+        handoff_path.relative_to(handoffs_dir.resolve())
 
         payload = {
             "epic_id": epic["epic_id"],

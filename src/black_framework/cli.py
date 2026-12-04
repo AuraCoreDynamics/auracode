@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Unified Polyglot CLI (v1.0)."""
+"""BLACK Framework Unified Polyglot CLI (v1.1)."""
 
 from __future__ import annotations
 
@@ -235,6 +235,30 @@ def main(argv: list[str] | None = None) -> int:
     p_ci = sub.add_parser("ci-plan", help="Parse GitHub Actions / GitLab CI workflows into jobs")
     p_ci.add_argument("--root", type=Path, default=Path("."))
     p_ci.add_argument("--json", action="store_true", dest="as_json")
+
+    p_cve = sub.add_parser(
+        "cve-scan", help="Cross-cutting project dependency & CVE vulnerability scan"
+    )
+    p_cve.add_argument("--root", type=Path, default=Path("."))
+    p_cve.add_argument("--advisories", type=Path, default=None, help="Offline advisory JSON file")
+    p_cve.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low"],
+        default=None,
+        help="Minimum vulnerability severity that fails the scan",
+    )
+    p_cve.add_argument("--offline", action="store_true", help="Skip external scanner binaries")
+    p_cve.add_argument(
+        "--require-scanner",
+        action="store_true",
+        help="Fail if no advisory DB or native scanner binary ran",
+    )
+    p_cve.add_argument(
+        "--require-ci-scan",
+        action="store_true",
+        help="Fail if CI workflows lack an automated CVE scan step",
+    )
+    p_cve.add_argument("--json", action="store_true", dest="as_json")
 
     p_ih = sub.add_parser("install-hooks", help="Install blocking BLACK pre-push git hook")
     p_ih.add_argument("--root", type=Path, default=Path("."))
@@ -1282,6 +1306,31 @@ def main(argv: list[str] | None = None) -> int:
             for j in jobs:
                 print(f"- {j.name} ({j.runs_on}) [{len(j.steps)} steps]")
         return 0
+
+    if args.subcommand == "cve-scan":
+        from black_framework.security_scan import run_cve_scan
+
+        code, report = run_cve_scan(
+            args.root,
+            advisories_file=args.advisories,
+            fail_on_severity=args.fail_on,
+            offline=bool(args.offline),
+            require_scanner=True if args.require_scanner else None,
+            require_ci_scan=True if args.require_ci_scan else None,
+        )
+        if args.as_json:
+            _print_json(report)
+        else:
+            print(
+                f"[BLACK CVE-SCAN] {report['status']}: ecosystems={report['ecosystems_detected']} "
+                f"deps={report['dependencies_count']} vulns={len(report['vulnerabilities'])} "
+                f"ci_cve_step={report['ci_cve_step_present']}"
+            )
+            for v in report["vulnerabilities"]:
+                print(
+                    f"  - [{v['severity'].upper()}] {v['id']} {v['package']} ({v['version']}) [{v['scanner']}]"
+                )
+        return code
 
     if args.subcommand == "install-hooks":
         hook_path = install_pre_push_hook(args.root)

@@ -70,9 +70,9 @@ async def fleet_workspaces_handler(request: web.Request) -> web.Response:
     """Manage and list multi-workspace fleet (GET, POST, DELETE)."""
     from auracode.engine.fleet_manager import FleetWorkspaceManager
 
-    fleet_mgr: FleetWorkspaceManager = request.app.setdefault(
-        "fleet_manager", FleetWorkspaceManager()
-    )
+    fleet_mgr: FleetWorkspaceManager | None = request.app.get("fleet_manager")
+    if fleet_mgr is None:
+        fleet_mgr = FleetWorkspaceManager()
 
     if request.method == "POST":
         try:
@@ -149,18 +149,28 @@ async def fleet_conflicts_resolve_handler(request: web.Request) -> web.Response:
 
     target_file = body.get("file")
     resolve_all = body.get("all", False)
+    workspace = body.get("workspace") or "."
+    ws_base = Path(workspace).resolve()
 
     journal = getattr(engine, "_journal", None)
     resolver = MergeConflictResolver(engine, journal=journal)
 
     if target_file:
-        success, msg = await resolver.resolve_file(target_file)
+        target_p = (ws_base / target_file).resolve()
+        try:
+            target_p.relative_to(ws_base)
+        except ValueError:
+            return web.json_response(
+                {"success": False, "message": "Target file path escapes workspace"},
+                status=400,
+            )
+        success, msg = await resolver.resolve_file(target_p)
         return web.json_response(
             {"success": success, "message": msg, "resolved_count": 1 if success else 0}
         )
 
     if resolve_all:
-        conflicted = ConflictMarkerParser.find_conflicted_files(".")
+        conflicted = ConflictMarkerParser.find_conflicted_files(str(ws_base))
         resolved_count = 0
         messages = []
         for p in conflicted:
@@ -188,12 +198,16 @@ async def fleet_rollback_handler(request: web.Request) -> web.Response:
         return web.json_response({"error": "File journal not available"}, status=500)
 
     snapshot_id: str | None = None
-    try:
-        if request.can_read_body:
-            body: dict[str, Any] = await request.json()
+    if request.can_read_body:
+        raw_body = await request.text()
+        if raw_body.strip():
+            try:
+                body: dict[str, Any] = json.loads(raw_body)
+            except Exception:
+                return web.json_response({"error": "Invalid JSON body"}, status=400)
+            if not isinstance(body, dict):
+                return web.json_response({"error": "JSON body must be an object"}, status=400)
             snapshot_id = body.get("snapshot_id")
-    except Exception:
-        pass
 
     if not snapshot_id:
         if journal.snapshots:

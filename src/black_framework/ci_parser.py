@@ -34,6 +34,10 @@ _SUPPORTED_ACTIONS = {
     "actions/upload-artifact",
     "actions/download-artifact",
     "actions/cache",
+    "aquasecurity/trivy-action",
+    "pypa/gh-action-pip-audit",
+    "github/codeql-action",
+    "ossf/scorecard-action",
 }
 
 

@@ -176,7 +176,7 @@ async def _handle_analyzer(console: AuraCodeConsole, args: str) -> str | None:
             try:
                 console.preferences_manager.set("active_analyzer", name)
                 console.preferences_manager.save()
-            except Exception as ex:  # noqa: F841
+            except Exception:
                 logger.debug("repl.commands._handle_analyzer_error", exc_info=True)
         return f"Active analyzer: {name}"
     else:
@@ -207,7 +207,7 @@ async def _handle_adapter(console: AuraCodeConsole, args: str) -> str | None:
     if hasattr(console, "preferences_manager") and console.preferences_manager is not None:
         try:
             console.preferences_manager.set("default_adapter", adapter.name)
-        except Exception as ex:  # noqa: F841
+        except Exception:
             logger.debug("repl.commands._handle_adapter_error", exc_info=True)
             pass  # Non-critical: don't let pref save failure block switching.
     return f"Switched to {adapter.name}."
@@ -445,7 +445,7 @@ async def _handle_capabilities(console: AuraCodeConsole, args: str) -> str | Non
     """Show backend capabilities."""
     try:
         caps = await console.engine.router.get_capabilities()
-    except Exception as ex:  # noqa: F841
+    except Exception:
         logger.debug("repl.commands._handle_capabilities_error", exc_info=True)
         return "Unable to query backend capabilities."
 

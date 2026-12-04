@@ -5,7 +5,7 @@ FOUND_PYTHON=""
 test_valid_python() {
     cmd="$1"
     if [ -x "$cmd" ]; then
-        if "$cmd" -c "import sys; sys.exit(0)" >/dev/null 2>&1; then
+        if "$cmd" -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" >/dev/null 2>&1; then
             return 0
         fi
     fi

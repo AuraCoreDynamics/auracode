@@ -133,14 +133,14 @@ def reconcile_wal_entry(
     if wal_md.is_file():
         txt = wal_md.read_text(encoding="utf-8")
         pat = rf"(## [^\n]+\[{re.escape(wal_id)}\][^\n]*\n)Status: OPEN"
-        rep = (
-            rf"\1Status: RECONCILED (Resolution: {resolution})"
-            if resolution
-            else r"\1Status: RECONCILED"
+        status_line = (
+            f"Status: RECONCILED (Resolution: {resolution})" if resolution else "Status: RECONCILED"
         )
-        new_txt = re.sub(pat, rep, txt)
+        new_txt = re.sub(pat, lambda m: m.group(1) + status_line, txt)
         if new_txt != txt:
-            wal_md.write_text(new_txt, encoding="utf-8")
+            tmp_wal = wal_md.with_suffix(".md.tmp")
+            tmp_wal.write_text(new_txt, encoding="utf-8")
+            tmp_wal.replace(wal_md)
 
     return {"wal_id": wal_id, "status": "RECONCILED", "resolution": resolution}
 

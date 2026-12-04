@@ -193,10 +193,10 @@ def install_pre_push_hook(repo_path: str | Path = ".") -> Path:
             except Exception:
                 pass
 
-    python_bin = sys.executable
+    python_bin = Path(sys.executable).as_posix()
     hook_script = f"""#!/bin/sh
 # AuraCode & AuraGrid Pre-Push Verification Gate
-exec "{python_bin}" -m auracode.ci.cli ci hook-dispatch "$@"
+exec "{python_bin}" -m auracode.ci.cli hook-dispatch "$@"
 """
     normalized = hook_script.replace("\r\n", "\n")
     hook_file.write_bytes(normalized.encode("utf-8"))

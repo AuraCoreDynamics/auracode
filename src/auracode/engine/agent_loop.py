@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -193,6 +193,14 @@ class AgenticExecutionLoop:
                     "intent": current_req.intent.value,
                 },
             )
+            current_req = current_req.model_copy(
+                update={
+                    "options": {
+                        **(current_req.options or {}),
+                        "_defer_artifact_execution": True,
+                    }
+                }
+            )
             last_response = await self.engine.execute(current_req)
             if last_response.error:
                 self._emit(
@@ -227,6 +235,10 @@ class AgenticExecutionLoop:
                 before_map: dict[str, str | None] = {}
                 for mod in payload.modifications:
                     target_p = (work_path / mod.file_path).resolve()
+                    try:
+                        target_p.relative_to(work_path)
+                    except ValueError:
+                        continue
                     if target_p.is_file():
                         before_map[mod.file_path] = target_p.read_text(
                             encoding="utf-8", errors="replace"
@@ -524,13 +536,25 @@ class AgenticExecutionLoop:
 
     def _execute_command_sync(self, verif: VerificationCommand) -> VerificationResult:
         t0 = time.perf_counter()
-        use_shell = sys.platform == "win32"
-        cmd_args = verif.command if use_shell else shlex.split(verif.command)
+        raw_tokens = shlex.split(verif.command, posix=(os.name != "nt"))
+        cmd_args = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'") else tok
+            for tok in raw_tokens
+        ]
+        if not cmd_args:
+            return VerificationResult(
+                command=verif.command,
+                exit_code=2,
+                stdout="",
+                stderr="Empty verification command",
+                passed=False,
+                duration_ms=0,
+            )
 
         try:
             proc = subprocess.run(
                 cmd_args,
-                shell=use_shell,
+                shell=False,
                 stdin=subprocess.DEVNULL,
                 cwd=verif.working_directory,
                 capture_output=True,

@@ -239,3 +239,9 @@ def repair(repo: str, sha: str | None, max_iterations: int) -> None:
     # Phase B: Verification gate
     click.echo("  [PHASE B] Re-evaluating verification gate...")
     click.echo("[OK] Repair pass completed.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "ci":
+        sys.argv.pop(1)
+    ci()

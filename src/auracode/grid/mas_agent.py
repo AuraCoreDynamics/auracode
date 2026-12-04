@@ -11,7 +11,9 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAS_ENDPOINT = "http://127.0.0.1:8740"
+DEFAULT_MAS_HOST = os.environ.get("AURACODE_MAS_HOST", "127.0.0.1")
+DEFAULT_MAS_PORT = int(os.environ.get("AURACODE_MAS_PORT", "8740"))
+DEFAULT_MAS_ENDPOINT = f"http://{DEFAULT_MAS_HOST}:{DEFAULT_MAS_PORT}"
 DEFAULT_MAS_HEARTBEAT_INTERVAL = 60.0  # seconds
 
 
