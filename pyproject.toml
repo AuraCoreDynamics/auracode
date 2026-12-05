@@ -71,6 +71,7 @@ dev = [
     "pre-commit",
     "httpx",
     "pip-audit>=2.7.0",
+    "jsonschema>=4.20",
     "auracode[all]",
 ]
 

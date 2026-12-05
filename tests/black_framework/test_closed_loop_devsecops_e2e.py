@@ -19,9 +19,10 @@ import sys
 import time
 from pathlib import Path
 
-import jsonschema
 import pytest
 
+jsonschema = pytest.importorskip("jsonschema")
+Draft7Validator = jsonschema.Draft7Validator
 auragrid_api = pytest.importorskip("auragrid_api")
 event_models = pytest.importorskip("auragrid.event_models")
 ops_telemetry_mod = pytest.importorskip("auragrid.ops_telemetry")
