@@ -228,8 +228,8 @@ class LocalGridAdapter(BaseCiAdapter):
             step_results: list[CiStepResult] = []
 
             try:
-                is_live = self.is_container_engine_live(engine)
-                if is_live and engine:
+                proc = None
+                if self.is_container_engine_live(engine) and engine:
                     proc = subprocess.run(
                         cmd,
                         capture_output=True,
@@ -237,7 +237,7 @@ class LocalGridAdapter(BaseCiAdapter):
                         check=False,
                         timeout=self.config_store.config.timeout_sec,
                     )
-                else:
+                if proc is None or proc.returncode == 125:
                     sh_bin = find_shell() or "bash"
                     env_vars = dict(os.environ)
                     env_vars.update(self.profile.get("env", {}))
