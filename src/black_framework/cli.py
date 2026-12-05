@@ -593,6 +593,36 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_sprout.add_argument("--json", action="store_true", dest="as_json")
 
+    p_sync_skills = sub.add_parser(
+        "sync-skills",
+        help="Sync AuraSprout-registered app skills into workspace and IDE harnesses",
+    )
+    p_sync_skills.add_argument(
+        "--app", action="append", default=[], help="Filter by AuraSprout appId (repeatable)"
+    )
+    p_sync_skills.add_argument(
+        "--target",
+        choices=["workspace", "user", "all"],
+        default="all",
+        help="Target skill roots to update",
+    )
+    p_sync_skills.add_argument(
+        "--mode",
+        choices=["copy", "junction", "auto"],
+        default="copy",
+        help="Sync mode ('copy' for Antigravity compatibility, 'junction', or 'auto')",
+    )
+    p_sync_skills.add_argument(
+        "--workspace", type=Path, default=Path("."), help="Workspace root directory"
+    )
+    p_sync_skills.add_argument(
+        "--user-root", type=Path, default=None, help="Explicit AuraSprout user root"
+    )
+    p_sync_skills.add_argument(
+        "--dry-run", action="store_true", help="Plan without modifying files"
+    )
+    p_sync_skills.add_argument("--json", action="store_true", dest="as_json")
+
     p_parity = sub.add_parser(
         "parity", help="Extract Code vs. Doc Capability Catalog and detect disparities"
     )
@@ -967,6 +997,26 @@ def main(argv: list[str] | None = None) -> int:
             print("  black deploy --publish <catalog> # Publish .apkg into an AuraSprout catalog")
             print(
                 "  black deploy --sync-manifest     # Update app.manifest.json from pyproject.toml"
+            )
+        return 0
+
+    if args.subcommand == "sync-skills":
+        from black_framework.skill_sync import sync_registered_skills
+
+        result = sync_registered_skills(
+            user_root=args.user_root,
+            workspace_root=args.workspace,
+            app_ids=args.app or None,
+            target=args.target,
+            mode=args.mode,
+            dry_run=args.dry_run,
+        )
+        if args.as_json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(
+                f"Synced {result['synced_count']} skill target(s) across "
+                f"{len(result['apps_matched'])} app(s) (dry_run={result['dry_run']})."
             )
         return 0
 

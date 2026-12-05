@@ -47,7 +47,8 @@
       "skills/black-epic-orchestrator",
       "skills/black-plan-and-score",
       "skills/black-preflight-and-redteam",
-      "skills/black-ci-and-repair"
+      "skills/black-ci-and-repair",
+      "skills/black-sync-skills"
     ]
   }
 }

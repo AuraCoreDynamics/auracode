@@ -1,0 +1,104 @@
+"""Unit tests for black_framework.skill_sync and 'black sync-skills'."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from black_framework.cli import main
+from black_framework.skill_sync import sync_registered_skills
+
+
+def _setup_mock_sprout_env(tmp_path: Path) -> tuple[Path, Path, Path]:
+    user_root = tmp_path / "AuraSprout"
+    user_root.mkdir()
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+
+    app_a = tmp_path / "repos" / "app-a"
+    (app_a / "skills" / "alpha-skill").mkdir(parents=True)
+    (app_a / "skills" / "alpha-skill" / "SKILL.md").write_text("---\nname: alpha-skill\n---\n")
+    (app_a / "app.manifest.json").write_text(
+        json.dumps(
+            {
+                "appId": "app-a",
+                "version": "1.0.0",
+                "distribution": {"skills": ["skills/alpha-skill"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app_b = tmp_path / "repos" / "app-b"
+    (app_b / "skills" / "beta-skill").mkdir(parents=True)
+    (app_b / "skills" / "beta-skill" / "SKILL.md").write_text("---\nname: beta-skill\n---\n")
+
+    (user_root / "installed_apps.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "app-a": {"version": "1.0.0", "sourcePath": str(app_a)},
+                    "app-b": {
+                        "version": "2.0.0",
+                        "registeredSkills": [str(app_b / "skills" / "beta-skill")],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return user_root, ws, home
+
+
+def test_sync_registered_skills_all_and_filtered(tmp_path: Path) -> None:
+    user_root, ws, home = _setup_mock_sprout_env(tmp_path)
+
+    res = sync_registered_skills(
+        user_root=user_root,
+        workspace_root=ws,
+        home_dir=home,
+        target="all",
+        mode="copy",
+    )
+    assert res["installed_apps_exists"] is True
+    assert set(res["apps_matched"]) == {"app-a", "app-b"}
+    assert (ws / ".agents" / "skills" / "alpha-skill" / "SKILL.md").is_file()
+    assert (ws / ".agents" / "skills" / "beta-skill" / "SKILL.md").is_file()
+    assert (home / ".claude" / "skills" / "alpha-skill" / "SKILL.md").is_file()
+
+    # Dry-run with single-app filter does not modify disk
+    res_dry = sync_registered_skills(
+        user_root=user_root,
+        workspace_root=tmp_path / "clean_ws",
+        home_dir=home,
+        app_ids=["app-a"],
+        target="workspace",
+        dry_run=True,
+    )
+    assert res_dry["apps_matched"] == ["app-a"]
+    assert res_dry["synced_count"] == 1
+    assert not (tmp_path / "clean_ws" / ".agents").exists()
+
+
+def test_cli_sync_skills_json(tmp_path: Path, capsys) -> None:
+    user_root, ws, _ = _setup_mock_sprout_env(tmp_path)
+    rc = main(
+        [
+            "sync-skills",
+            "--user-root",
+            str(user_root),
+            "--workspace",
+            str(ws),
+            "--target",
+            "workspace",
+            "--app",
+            "app-a",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["apps_matched"] == ["app-a"]
+    assert (ws / ".agents" / "skills" / "alpha-skill" / "SKILL.md").is_file()
