@@ -102,3 +102,83 @@ def test_cli_sync_skills_json(tmp_path: Path, capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert out["apps_matched"] == ["app-a"]
     assert (ws / ".agents" / "skills" / "alpha-skill" / "SKILL.md").is_file()
+
+
+def test_sync_innate_aurasprout_from_standalone_receipt_wheel_layout(tmp_path: Path) -> None:
+    user_root = tmp_path / "AuraSprout"
+    user_root.mkdir()
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    standalone_dir = tmp_path / "standalone_venv"
+    bundled_skill = (
+        standalone_dir
+        / "Lib"
+        / "site-packages"
+        / "aurasprout"
+        / "_bundled"
+        / "skills"
+        / "aurasprout-demo-sandbox"
+    )
+    bundled_skill.mkdir(parents=True)
+    (bundled_skill / "SKILL.md").write_text(
+        "---\nname: aurasprout-demo-sandbox\n---\n", encoding="utf-8"
+    )
+    bundled_manifest = standalone_dir / "Lib" / "site-packages" / "aurasprout" / "_bundled"
+    (bundled_manifest / "app.manifest.json").write_text(
+        json.dumps(
+            {
+                "appId": "aurasprout",
+                "version": "0.2.0",
+                "distribution": {"skills": ["skills/aurasprout-demo-sandbox"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    py_exe = standalone_dir / "Scripts" / "python.exe"
+    py_exe.parent.mkdir(parents=True)
+    py_exe.write_text("", encoding="utf-8")
+
+    # Even WITHOUT installed_apps.json, standalone_install.json resolves bundled skills
+    (user_root / "standalone_install.json").write_text(
+        json.dumps(
+            {
+                "install_dir": str(standalone_dir),
+                "python_path": str(py_exe),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = sync_registered_skills(
+        user_root=user_root,
+        workspace_root=ws,
+        target="workspace",
+        mode="copy",
+    )
+    assert res["installed_apps_exists"] is False
+    assert res["apps_matched"] == ["aurasprout"]
+    assert (ws / ".agents" / "skills" / "aurasprout-demo-sandbox" / "SKILL.md").is_file()
+
+
+def test_sync_innate_aurasprout_from_active_package_fallback(tmp_path: Path) -> None:
+    user_root = tmp_path / "EmptyAuraSprout"
+    user_root.mkdir()
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+
+    res = sync_registered_skills(
+        user_root=user_root,
+        workspace_root=ws,
+        app_ids=["aurasprout"],
+        target="workspace",
+        mode="copy",
+    )
+    assert res["apps_matched"] == ["aurasprout"]
+    for skill_name in (
+        "aurasprout",
+        "aurasprout-catalog",
+        "aurasprout-demo-sandbox",
+        "aurasprout-deploy-app",
+    ):
+        assert (ws / ".agents" / "skills" / skill_name / "SKILL.md").is_file()

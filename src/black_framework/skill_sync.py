@@ -10,6 +10,8 @@ discovered agentic harness / IDE skill directories.
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
@@ -92,27 +94,153 @@ def _create_link_or_copy(src: Path, dest: Path, mode: str) -> str:
     return "copy"
 
 
+def _collect_skills_from_paths(
+    base_dirs: list[Path],
+    explicit_skill_paths: list[str] | tuple[str, ...] = (),
+) -> tuple[dict[str, Path], str]:
+    """Collect {skill_name: skill_dir} and optional manifest version from candidate roots."""
+    skill_sources: dict[str, Path] = {}
+    detected_version = ""
+
+    for base in base_dirs:
+        if not base.is_dir():
+            continue
+        manifest_path = base / "app.manifest.json"
+        if manifest_path.is_file():
+            try:
+                mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(mdata, dict):
+                    if not detected_version and mdata.get("version"):
+                        detected_version = str(mdata["version"])
+                    dist_skills = mdata.get("distribution", {}).get("skills", [])
+                    if isinstance(dist_skills, list):
+                        for rel in dist_skills:
+                            sp = (base / str(rel)).resolve()
+                            if sp.is_dir() and (sp / "SKILL.md").is_file():
+                                skill_sources.setdefault(sp.name, sp)
+            except (OSError, json.JSONDecodeError):
+                pass
+        skills_sub = base / "skills"
+        if skills_sub.is_dir():
+            for child in sorted(skills_sub.iterdir(), key=lambda p: p.name):
+                if child.is_dir() and (child / "SKILL.md").is_file():
+                    skill_sources.setdefault(child.name, child.resolve())
+
+    for reg_path in explicit_skill_paths:
+        rp = Path(str(reg_path))
+        if rp.is_dir() and (rp / "SKILL.md").is_file():
+            resolved = rp.resolve()
+            skill_sources.setdefault(resolved.name, resolved)
+
+    return skill_sources, detected_version
+
+
+def _venv_aurasprout_bundle_candidates(python_path: Path) -> list[Path]:
+    """Return candidate bundled skill roots inside a standalone/venv interpreter."""
+    candidates: list[Path] = []
+    venv_root = python_path.parent.parent
+    win_site = venv_root / "Lib" / "site-packages" / "aurasprout" / "_bundled"
+    candidates.append(win_site)
+    lib_dir = venv_root / "lib"
+    if lib_dir.is_dir():
+        for py_dir in sorted(lib_dir.glob("python*")):
+            candidates.append(py_dir / "site-packages" / "aurasprout" / "_bundled")
+    return [c for c in candidates if c.is_dir()]
+
+
+def _aurasprout_package_candidates() -> tuple[list[Path], str]:
+    """Inspect active environment's installed/editable aurasprout package for skills."""
+    candidates: list[Path] = []
+    version = ""
+    try:
+        spec = importlib.util.find_spec("aurasprout")
+    except (ImportError, ValueError):
+        spec = None
+    if spec and spec.origin:
+        pkg_dir = Path(spec.origin).resolve().parent
+        for cand in (pkg_dir / "_bundled", *(pkg_dir.parents[1:2])):
+            if cand.is_dir() and cand not in candidates:
+                candidates.append(cand)
+    try:
+        version = importlib.metadata.version("aurasprout")
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    return candidates, version
+
+
+def _discover_innate_aurasprout(
+    root: Path,
+    *,
+    allow_package_fallback: bool,
+) -> dict[str, Any] | None:
+    """Resolve AuraSprout's innate skills without requiring explicit app attach."""
+    base_dirs: list[Path] = []
+    explicit_skills: list[str] = []
+    receipt_file = root / "standalone_install.json"
+
+    if receipt_file.is_file():
+        try:
+            receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            receipt = {}
+        if isinstance(receipt, dict):
+            install_dir = receipt.get("install_dir")
+            if install_dir:
+                p = Path(str(install_dir))
+                if p.is_dir() and p not in base_dirs:
+                    base_dirs.append(p)
+            py_path = receipt.get("python_path")
+            if py_path:
+                for venv_cand in _venv_aurasprout_bundle_candidates(Path(str(py_path))):
+                    if venv_cand not in base_dirs:
+                        base_dirs.append(venv_cand)
+            for item in receipt.get("registered_skills") or []:
+                explicit_skills.append(str(item))
+
+    pkg_version = ""
+    if allow_package_fallback or receipt_file.is_file():
+        pkg_cands, pkg_version = _aurasprout_package_candidates()
+        for pc in pkg_cands:
+            if pc not in base_dirs:
+                base_dirs.append(pc)
+
+    if not base_dirs and not explicit_skills:
+        return None
+
+    skill_sources, manifest_version = _collect_skills_from_paths(base_dirs, explicit_skills)
+    if not skill_sources:
+        return None
+
+    return {
+        "app_id": "aurasprout",
+        "version": manifest_version or pkg_version,
+        "skills": [
+            {"name": name, "source": str(path)} for name, path in sorted(skill_sources.items())
+        ],
+    }
+
+
 def discover_app_skills(
     user_root: Path | None = None,
     app_ids: list[str] | None = None,
 ) -> tuple[Path, list[dict[str, Any]]]:
-    """Read AuraSprout installed_apps.json and resolve skill directories per app."""
+    """Read AuraSprout installed_apps.json and innate AuraSprout skills per app."""
     root = Path(user_root).resolve() if user_root else default_aurasprout_user_root()
     apps_file = root / "installed_apps.json"
-    if not apps_file.is_file():
-        return apps_file, []
+    apps_map: dict[str, Any] = {}
 
-    try:
-        data = json.loads(apps_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return apps_file, []
-
-    apps_map = data.get("apps", {}) if isinstance(data, dict) else {}
-    if not isinstance(apps_map, dict):
-        return apps_file, []
+    if apps_file.is_file():
+        try:
+            data = json.loads(apps_file.read_text(encoding="utf-8"))
+            raw_apps = data.get("apps", {}) if isinstance(data, dict) else {}
+            if isinstance(raw_apps, dict):
+                apps_map = raw_apps
+        except (OSError, json.JSONDecodeError):
+            apps_map = {}
 
     filter_set = {a.strip().lower() for a in (app_ids or []) if a.strip()}
     discovered: list[dict[str, Any]] = []
+    seen_app_ids: set[str] = set()
 
     for app_id, rec in apps_map.items():
         if not isinstance(rec, dict):
@@ -128,38 +256,31 @@ def discover_app_skills(
                 if p.is_dir() and p not in base_dirs:
                     base_dirs.append(p)
 
-        skill_sources: dict[str, Path] = {}
-        for base in base_dirs:
-            manifest_path = base / "app.manifest.json"
-            if manifest_path.is_file():
-                try:
-                    mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    dist_skills = mdata.get("distribution", {}).get("skills", [])
-                    if isinstance(dist_skills, list):
-                        for rel in dist_skills:
-                            sp = (base / str(rel)).resolve()
-                            if sp.is_dir() and (sp / "SKILL.md").is_file():
-                                skill_sources.setdefault(sp.name, sp)
-                except (OSError, json.JSONDecodeError):
-                    pass
-
-        for reg_path in rec.get("registeredSkills", []) or []:
-            rp = Path(str(reg_path))
-            if rp.is_dir() and (rp / "SKILL.md").is_file():
-                resolved = rp.resolve()
-                skill_sources.setdefault(resolved.name, resolved)
+        skill_sources, manifest_version = _collect_skills_from_paths(
+            base_dirs,
+            [str(p) for p in (rec.get("registeredSkills", []) or [])],
+        )
 
         if skill_sources:
+            seen_app_ids.add(app_id.lower())
             discovered.append(
                 {
                     "app_id": app_id,
-                    "version": str(rec.get("version", "")),
+                    "version": str(rec.get("version") or manifest_version or ""),
                     "skills": [
                         {"name": name, "source": str(path)}
                         for name, path in sorted(skill_sources.items())
                     ],
                 }
             )
+
+    if "aurasprout" not in seen_app_ids and (not filter_set or "aurasprout" in filter_set):
+        innate_sprout = _discover_innate_aurasprout(
+            root,
+            allow_package_fallback=(user_root is None or "aurasprout" in filter_set),
+        )
+        if innate_sprout is not None:
+            discovered.append(innate_sprout)
 
     return apps_file, discovered
 
