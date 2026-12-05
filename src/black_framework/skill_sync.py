@@ -79,8 +79,14 @@ def _create_link_or_copy(src: Path, dest: Path, mode: str) -> str:
             if res.returncode == 0:
                 return "junction"
         else:
-            dest.symlink_to(src, target_is_directory=True)
-            return "symlink"
+            res = subprocess.run(
+                ["ln", "-s", str(src), str(dest)],
+                capture_output=True,
+                text=True,
+                shell=False,
+            )
+            if res.returncode == 0:
+                return "symlink"
 
     shutil.copytree(src, dest)
     return "copy"

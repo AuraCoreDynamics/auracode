@@ -254,6 +254,8 @@ def detect_ci_cve_step(repo_root: Path) -> bool:
             text = wf.read_text(encoding="utf-8", errors="ignore").lower()
         except OSError:
             continue
+        if "aquasecurity/trivy-action@0.28.0" in text:
+            continue
         if any(kw in text for kw in _CI_CVE_KEYWORDS):
             return True
     return False

@@ -115,6 +115,161 @@ def is_test_path(rel_path: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py") or name.endswith("Tests.cs")
 
 
+_TRIVY_USES_RE = re.compile(r"uses:\s*aquasecurity/trivy-action@([^\s#]+)")
+_KNOWN_SIBLING_IMPORTS = {
+    "auragrid": "auragrid",
+    "auragrid_api": "auragrid-api",
+    "aurasprout": "aurasprout",
+    "auraseed": "auraseed",
+    "aurarouter": "aurarouter",
+    "auracode": "auracode",
+    "black_framework": "auracode",
+}
+_PEP508_NAME_RE = re.compile(
+    r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(?:>=|==|~=|>)?\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)?"
+)
+
+
+def check_ci_workflow_hygiene(root: Path) -> list[str]:
+    """Validate GitHub Actions workflows for known invalid action refs (e.g., trivy-action tags)."""
+    issues: list[str] = []
+    wf_dir = root / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return issues
+    for wf in sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml")):
+        rel = wf.relative_to(root).as_posix()
+        try:
+            text = wf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            m = _TRIVY_USES_RE.search(line)
+            if m:
+                ref = m.group(1).strip()
+                # aquasecurity/trivy-action releases are v-prefixed (e.g. v0.28.0, v0.36.0; only 0.35.0 omitted v)
+                if re.match(r"^0\.\d+\.\d+$", ref) and ref != "0.35.0":
+                    issues.append(
+                        f"[CI_ACTION_INVALID_REF] {rel}:{lineno} uses invalid tag "
+                        f"'aquasecurity/trivy-action@{ref}' (missing 'v' prefix; use 'v{ref}' or 'v0.36.0')"
+                    )
+    return issues
+
+
+def _collect_workflow_installed_pkgs(root: Path) -> str:
+    wf_dir = root / ".github" / "workflows"
+    if not wf_dir.is_dir():
+        return ""
+    chunks: list[str] = []
+    for wf in sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml")):
+        try:
+            chunks.append(wf.read_text(encoding="utf-8", errors="ignore").lower())
+        except OSError:
+            continue
+    return "\n".join(chunks)
+
+
+def check_python_test_isolation_deps(root: Path) -> list[str]:
+    """Catch unguarded cross-repo imports in tests/ and un-resolvable sibling bounds."""
+    issues: list[str] = []
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return issues
+
+    try:
+        import tomllib
+
+        parsed = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, Exception):
+        return issues
+
+    project = parsed.get("project", {}) if isinstance(parsed, dict) else {}
+    own_name = str(project.get("name", "")).strip().lower().replace("_", "-")
+    declared_pkgs: set[str] = {own_name} if own_name else set()
+    dep_specs: list[tuple[str, str]] = []
+
+    raw_deps = list(project.get("dependencies", []) or [])
+    opt_deps = project.get("optional-dependencies", {}) or {}
+    if isinstance(opt_deps, dict):
+        for grp in opt_deps.values():
+            if isinstance(grp, list):
+                raw_deps.extend(grp)
+
+    for spec in raw_deps:
+        m = _PEP508_NAME_RE.match(str(spec))
+        if m:
+            pkg_norm = m.group(1).lower().replace("_", "-")
+            declared_pkgs.add(pkg_norm)
+            if m.group(2):
+                dep_specs.append((pkg_norm, m.group(2)))
+
+    # Local importable modules inside this repo
+    local_mods: set[str] = set()
+    for base in (root / "src", root):
+        if base.is_dir():
+            for d in base.iterdir():
+                if d.is_dir() and (d / "__init__.py").is_file():
+                    local_mods.add(d.name)
+
+    wf_text = _collect_workflow_installed_pkgs(root)
+
+    # 1. Check sibling lower bounds vs workflow git installs
+    sibling_root = root.parent
+    for pkg_norm, min_ver in dep_specs:
+        sib_pyproject = sibling_root / pkg_norm / "pyproject.toml"
+        if sib_pyproject.is_file():
+            try:
+                import tomllib
+
+                sib_ver = str(
+                    tomllib.loads(sib_pyproject.read_text(encoding="utf-8"))
+                    .get("project", {})
+                    .get("version", "")
+                ).strip()
+            except (OSError, Exception):
+                sib_ver = ""
+            if sib_ver and min_ver == sib_ver and wf_text and pkg_norm not in wf_text:
+                issues.append(
+                    f"[WARNING][CI_SIBLING_DEP_BOUND] pyproject.toml requires '{pkg_norm}>={min_ver}' "
+                    f"matching local sibling v{sib_ver}; ensure {pkg_norm} v{sib_ver} is published to PyPI "
+                    f"or installed from git in .github/workflows/ci.yml"
+                )
+
+    # 2. Check top-level module-scope imports in tests/ for undeclared AuraCore siblings
+    tests_dir = root / "tests"
+    if not tests_dir.is_dir() or not wf_text:
+        return issues
+
+    for py_test in sorted(tests_dir.rglob("*.py")):
+        try:
+            source = py_test.read_text(encoding="utf-8", errors="ignore")
+            tree = ast.parse(source)
+        except (OSError, SyntaxError):
+            continue
+        if "importorskip" in source:
+            continue
+        rel = py_test.relative_to(root).as_posix()
+        for node in tree.body:
+            imported_tops: list[str] = []
+            if isinstance(node, ast.Import):
+                imported_tops.extend(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_tops.append(node.module.split(".", 1)[0])
+            for top in imported_tops:
+                if top in local_mods:
+                    continue
+                dist_name = _KNOWN_SIBLING_IMPORTS.get(top)
+                if not dist_name:
+                    continue
+                if dist_name in declared_pkgs or dist_name in wf_text or top in wf_text:
+                    continue
+                issues.append(
+                    f"[CI_UNDECLARED_CROSS_REPO_IMPORT] {rel}:{node.lineno} imports sibling module "
+                    f"'{top}' at module scope without declaring '{dist_name}' in pyproject.toml, "
+                    f"installing it in CI workflows, or guarding with pytest.importorskip('{top}')"
+                )
+    return issues
+
+
 def discover_source_files(root: Path) -> list[Path]:
     """Auto-discover polyglot source files across both src/ and flat-layout repositories."""
     files: list[Path] = []
@@ -976,6 +1131,8 @@ def run_preflight(
             issues.extend(scan_non_python_file(f, rel_posix, allow_loopback=allow_lb))
 
     issues.extend(verify_ui_against_openapi(root, files, openapi_override=openapi_path))
+    issues.extend(check_ci_workflow_hygiene(root))
+    issues.extend(check_python_test_isolation_deps(root))
 
     # Circular Dependency Check (RFL-DEP-001)
     if any(f.suffix == ".py" for f in files):

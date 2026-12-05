@@ -19,22 +19,24 @@ import sys
 import time
 from pathlib import Path
 
-import auragrid_api
 import jsonschema
-from auragrid.event_models import AuraEventDto
-from auragrid.ops_telemetry import (
-    OpsCrashReportDto,
-    OpsLogErrorDto,
-    OpsPerfAnomalyDto,
-    decode_ops_event,
-)
-from aurasprout.contracts.paths import SproutPaths
-from aurasprout.installer.registry import (
-    InstalledAppRecord,
-    InstalledAppsRegistry,
-    InstalledServiceState,
-)
-from aurasprout.supervisor.runner import SproutSupervisor
+import pytest
+
+auragrid_api = pytest.importorskip("auragrid_api")
+event_models = pytest.importorskip("auragrid.event_models")
+ops_telemetry_mod = pytest.importorskip("auragrid.ops_telemetry")
+AuraEventDto = event_models.AuraEventDto
+OpsCrashReportDto = ops_telemetry_mod.OpsCrashReportDto
+OpsLogErrorDto = ops_telemetry_mod.OpsLogErrorDto
+OpsPerfAnomalyDto = ops_telemetry_mod.OpsPerfAnomalyDto
+decode_ops_event = ops_telemetry_mod.decode_ops_event
+aurasprout_paths = pytest.importorskip("aurasprout.contracts.paths")
+SproutPaths = aurasprout_paths.SproutPaths
+aurasprout_reg = pytest.importorskip("aurasprout.installer.registry")
+InstalledAppRecord = aurasprout_reg.InstalledAppRecord
+InstalledAppsRegistry = aurasprout_reg.InstalledAppsRegistry
+InstalledServiceState = aurasprout_reg.InstalledServiceState
+SproutSupervisor = pytest.importorskip("aurasprout.supervisor.runner").SproutSupervisor
 
 from black_framework.ops_evaluator import ingest_ops_telemetry, triage_ops_anomaly
 from black_framework.store import BlackStore

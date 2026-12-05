@@ -27,6 +27,7 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
+        python -m pip install "auragrid-api @ git+https://github.com/AuraCoreDynamics/auragrid-api.git@main" "auragrid @ git+https://github.com/AuraCoreDynamics/auragrid-py.git@main" "auraseed @ git+https://github.com/AuraCoreDynamics/auraseed.git@main" "aurasprout @ git+https://github.com/AuraCoreDynamics/aurasprout.git@main"
         python -m pip install -e ".[dev]"
 
     - name: Run tests
@@ -39,7 +40,7 @@ jobs:
     - uses: actions/checkout@v4
 
     - name: Run Trivy filesystem vulnerability scan
-      uses: aquasecurity/trivy-action@0.28.0
+      uses: aquasecurity/trivy-action@v0.36.0
       with:
         scan-type: fs
         scan-ref: .
