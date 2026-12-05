@@ -17,7 +17,7 @@ from auracode.models.request import (
     EngineResponse,
     RequestIntent,
 )
-from auracode.routing.base import BaseRouterBackend
+from auracode.routing.base import BaseRouterBackend, RouteResult
 
 # We reuse the fixtures from conftest (mock_backend, failing_backend, etc.)
 
@@ -231,3 +231,61 @@ class TestBackendRegistry:
     def test_get_default_empty(self) -> None:
         reg = BackendRegistry()
         assert reg.get_default() is None
+
+
+class TestDeterministicFirstBias:
+    async def test_engine_biases_code_requests_deterministically(self) -> None:
+        captured: list[dict[str, Any] | None] = []
+
+        class _CapturingBackend(BaseRouterBackend):
+            async def route(self, prompt, intent, context=None, options=None):
+                captured.append(options)
+                return RouteResult(content="def ok(): return True", model_used="stub")
+
+            async def list_models(self):
+                return []
+
+            async def health_check(self):
+                return True
+
+        engine = AuraCodeEngine(AuraCodeConfig(), _CapturingBackend())
+        req = EngineRequest(
+            request_id="det-1",
+            intent=RequestIntent.GENERATE_CODE,
+            prompt="Write a deterministic helper",
+            adapter_name="test",
+        )
+        resp = await engine.execute(req)
+        assert resp.error is None
+        assert captured[0] is not None
+        assert captured[0]["deterministic_first"] is True
+        assert captured[0]["deterministic"] is True
+        assert captured[0]["temperature"] == 0.0
+        assert captured[0]["prefer_deterministic_code"] is True
+
+    async def test_engine_respects_explicit_caller_temperature(self) -> None:
+        captured: list[dict[str, Any] | None] = []
+
+        class _CapturingBackend(BaseRouterBackend):
+            async def route(self, prompt, intent, context=None, options=None):
+                captured.append(options)
+                return RouteResult(content="ok", model_used="stub")
+
+            async def list_models(self):
+                return []
+
+            async def health_check(self):
+                return True
+
+        engine = AuraCodeEngine(AuraCodeConfig(), _CapturingBackend())
+        req = EngineRequest(
+            request_id="det-2",
+            intent=RequestIntent.GENERATE_CODE,
+            prompt="Write helper",
+            adapter_name="test",
+            options={"temperature": 0.4},
+        )
+        resp = await engine.execute(req)
+        assert resp.error is None
+        assert captured[0] is not None
+        assert captured[0]["temperature"] == 0.4

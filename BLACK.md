@@ -44,6 +44,7 @@ Instead of asking language models to remember multi-page prose methodology rules
 - **Domain Rule Packs (`src/black_framework/packs/`):** Lazy-loaded only when matching risk tags appear in `scoring.json`:
   - `ui-wire-sync.md`, `distributed-shared-fs.md`, `loopback-and-ipc.md`, `windows-userspace.md`, `python-and-polyglot-packaging.md`, `financial-and-scientific-math.md`, `graph-and-projection.md`.
 - **Portable Skills (`skills/`):**
+  - `black/SKILL.md` *(Socratic non-engineer entry point)*
   - `black-epic-orchestrator/SKILL.md`
   - `black-orchestrator/SKILL.md`
   - `black-plan-and-score/SKILL.md`

@@ -124,3 +124,123 @@ def test_get_sprout_env():
     env = get_sprout_env()
     assert isinstance(env, dict)
     assert "supervised" in env
+
+
+def test_scaffold_app_manifest_and_deploy_targets(tmp_path: Path):
+    """Verify generic app manifest scaffolding and deploy target inspection."""
+    from black_framework.sprout import get_deploy_targets, scaffold_app_manifest
+
+    app_dir = tmp_path / "inventory-helper"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text("print('ready')\n", encoding="utf-8")
+
+    m_path, m_data = scaffold_app_manifest(
+        app_dir,
+        name="Inventory Helper",
+        description="Track inventory offline",
+        mode="LocalOnly",
+    )
+    assert m_path.is_file()
+    assert m_data["appId"] == "inventory-helper"
+    valid, errors, _ = validate_manifest(m_path, repo_root=app_dir)
+    assert valid, f"Scaffolded manifest invalid: {errors}"
+
+    targets = get_deploy_targets(app_dir, grid_url="http://127.0.0.1:9")
+    assert targets["appId"] == "inventory-helper"
+    assert targets["manifestValid"] is True
+    assert "localAuraSprout" in targets
+    assert targets["localAuraGrid"]["reachable"] is False
+
+
+def test_deploy_to_auragrid_and_remote_http_catalog(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """Verify deterministic .agp upload to AuraGrid and .apkg push to AuraSprout HTTP catalog."""
+    import http.server
+    import threading
+
+    from black_framework.sprout import deploy_to_auragrid, push_to_catalog, scaffold_app_manifest
+
+    app_dir = tmp_path / "demo-widget"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text("print('widget')\n", encoding="utf-8")
+    scaffold_app_manifest(app_dir, app_id="demo-widget", name="Demo Widget")
+
+    received: dict[str, object] = {}
+
+    class MockDeployHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            if self.path == "/api/catalog/upload":
+                received["grid_bytes"] = len(body)
+                received["reconcile"] = self.headers.get("X-Deploy-Immediately")
+                raw = json.dumps({"deployed": True, "appId": "demo-widget"}).encode("utf-8")
+                self.send_response(202)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path == "/api/v1/auth/session":
+                raw = json.dumps({"csrfToken": "csrf-123"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Set-Cookie", "session=abc; Path=/")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path.startswith("/api/v1/catalog/publish"):
+                received["catalog_csrf"] = self.headers.get("X-CSRF-Token")
+                received["catalog_bytes"] = len(body)
+                raw = json.dumps({"appId": "demo-widget", "latestVersion": "1.0.0"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_error(404)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockDeployHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        grid_res = deploy_to_auragrid(app_dir, grid_url=base_url, reconcile=True)
+        assert grid_res["success"] is True
+        assert grid_res["httpStatus"] == 202
+        assert received["reconcile"] == "true"
+        assert int(received["grid_bytes"]) > 0
+
+        cat_res = push_to_catalog(
+            app_dir,
+            catalog_url=base_url,
+            token="boot-tok",
+            channel="stable",
+            out_dir=tmp_path / "dist",
+        )
+        assert cat_res["success"] is True
+        assert cat_res["response"]["appId"] == "demo-widget"
+
+        code = main(
+            [
+                "deploy",
+                "--root",
+                str(app_dir),
+                "--runtime",
+                "local-grid",
+                "--grid-url",
+                base_url,
+                "--json",
+            ]
+        )
+        assert code == 0
+        cli_out = json.loads(capsys.readouterr().out)
+        assert cli_out["success"] is True
+    finally:
+        srv.shutdown()

@@ -40,6 +40,10 @@ class AuraCodeConfig(BaseModel):
     default_sensitivity_label: str | None = None
     default_retrieval_mode: str = "disabled"
     default_execution_mode: str = "standard"
+    # Deterministic-first code generation & repeatable execution bias
+    deterministic_first: bool = True
+    deterministic_temperature: float = 0.0
+    deterministic_seed: int | None = 42
     cors_allowed_origins: str = ""
     auraxlm_endpoint: str | None = None
     mas_endpoint: str | None = None

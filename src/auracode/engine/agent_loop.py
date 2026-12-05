@@ -634,6 +634,9 @@ class AgenticExecutionLoop:
             degradations=base_meta.degradations,
             backend_warnings=base_meta.backend_warnings,
             routing_context=base_meta.routing_context,
+            deterministic_first=(
+                base_meta.deterministic_first if base_meta.deterministic_first is not None else True
+            ),
         )
         return EngineResponse(
             request_id=response.request_id,

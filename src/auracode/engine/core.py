@@ -17,6 +17,8 @@ from auracode.models.request import (
     EngineResponse,
     ExecutionMetadata,
     ExecutionMode,
+    ExecutionPolicy,
+    RequestIntent,
 )
 from auracode.routing.base import BaseRouterBackend
 from auracode.utils.journal import FileJournal
@@ -29,6 +31,19 @@ if TYPE_CHECKING:
     )
 
 log = structlog.get_logger()
+
+
+_CODE_INTENTS = frozenset(
+    {
+        RequestIntent.GENERATE_CODE,
+        RequestIntent.EDIT_CODE,
+        RequestIntent.COMPLETE_CODE,
+        RequestIntent.REFACTOR,
+        RequestIntent.GENERATE_TESTS,
+        RequestIntent.CROSS_FILE_EDIT,
+        RequestIntent.REMEDIATE,
+    }
+)
 
 
 class AuraCodeEngine:
@@ -45,6 +60,30 @@ class AuraCodeEngine:
         self.event_bus = event_bus
         self.session_manager = SessionManager()
         self._journal = FileJournal()
+
+    def _build_route_options(
+        self, request: EngineRequest, effective_policy: ExecutionPolicy
+    ) -> dict[str, Any]:
+        """Build routing options, biasing toward deterministic code execution."""
+        route_options = dict(request.options or {})
+        route_options["_execution_policy"] = effective_policy.model_dump()
+        route_options["permissions"] = self.config.permissions.model_dump()
+
+        if effective_policy.deterministic_first and getattr(
+            self.config, "deterministic_first", True
+        ):
+            route_options.setdefault("deterministic_first", True)
+            route_options.setdefault("deterministic", True)
+            route_options.setdefault(
+                "temperature", getattr(self.config, "deterministic_temperature", 0.0)
+            )
+            seed = getattr(self.config, "deterministic_seed", 42)
+            if seed is not None:
+                route_options.setdefault("seed", seed)
+            if request.intent in _CODE_INTENTS:
+                route_options.setdefault("prefer_deterministic_code", True)
+                route_options.setdefault("response_preference", "executable_code_and_tests")
+        return route_options
 
     async def execute(self, request: EngineRequest) -> EngineResponse:
         """Process an EngineRequest end-to-end.
@@ -76,10 +115,7 @@ class AuraCodeEngine:
                     request.options, base=request.execution_policy
                 )
 
-            route_options = dict(request.options or {})
-            route_options["_execution_policy"] = effective_policy.model_dump()
-            # Pass local permissions to router (Task 2.2)
-            route_options["permissions"] = self.config.permissions.model_dump()
+            route_options = self._build_route_options(request, effective_policy)
 
             # --- Agentic Loop (Task 3.1) ---
             if effective_policy.mode == ExecutionMode.MONOLOGUE:
@@ -197,10 +233,7 @@ class AuraCodeEngine:
                     request.options, base=request.execution_policy
                 )
 
-            route_options = dict(request.options or {})
-            route_options["_execution_policy"] = effective_policy.model_dump()
-            # Pass local permissions to router (Task 2.2)
-            route_options["permissions"] = self.config.permissions.model_dump()
+            route_options = self._build_route_options(request, effective_policy)
 
             # Clear journal before execution
             if hasattr(self, "_journal"):
@@ -290,4 +323,5 @@ class AuraCodeEngine:
             degradations=degradation_notices,
             backend_warnings=meta.get("backend_warnings", []),
             routing_context=getattr(route_result, "routing_context", None),
+            deterministic_first=meta.get("deterministic_first"),
         )

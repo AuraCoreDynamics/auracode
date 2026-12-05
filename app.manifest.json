@@ -3,7 +3,7 @@
   "appId": "auracode",
   "name": "AuraCode - Unified DevSecOps & BLACK Deterministic Engineering Plane",
   "version": "1.1.0",
-  "description": "Unified terminal-native AI coding assistant, deterministic BLACK execution & architecture graph engine, and supervisory oversight workbench.",
+  "description": "Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts",
   "websiteUrl": "https://github.com/AuraCoreDynamics/auracode",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/auracode.git",
   "services": [
@@ -38,17 +38,29 @@
       "src/black_framework/framework_registry.yaml",
       "src/black_framework/packs/*.md"
     ],
-    "defaultPort": 8765,
-    "entrypointCommand": "python -m black_framework.cli ui --port {port}",
-    "createLaunchers": true,
-    "createDesktopShortcut": true,
     "skills": [
-      "skills/black-orchestrator",
+      "skills/black",
+      "skills/black-ci-and-repair",
       "skills/black-epic-orchestrator",
+      "skills/black-orchestrator",
       "skills/black-plan-and-score",
       "skills/black-preflight-and-redteam",
-      "skills/black-ci-and-repair",
       "skills/black-sync-skills"
+    ],
+    "entrypointCommand": "python -m black_framework.cli ui --port {port}",
+    "defaultPort": 8765,
+    "createDesktopShortcut": true,
+    "createLaunchers": true,
+    "tags": [
+      "auracode",
+      "black",
+      "deterministic",
+      "dag",
+      "architecture-graph",
+      "preflight",
+      "sbom",
+      "workbench",
+      "control-plane"
     ]
   }
 }

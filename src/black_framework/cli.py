@@ -525,10 +525,20 @@ def main(argv: list[str] | None = None) -> int:
     p_doc.add_argument("--json", action="store_true", dest="as_json")
 
     p_dep = sub.add_parser(
-        "deploy", help="Deploy BLACK via optional AuraSprout application catalog or supervisor"
+        "deploy",
+        help="Deploy an app to local AuraSprout/AuraGrid runtimes or a remote managed catalog",
     )
     p_dep.add_argument(
-        "--target", choices=["aurasprout"], default="aurasprout", help="Deployment target platform"
+        "--target",
+        choices=["aurasprout", "auragrid", "catalog"],
+        default="aurasprout",
+        help="Deployment target platform",
+    )
+    p_dep.add_argument(
+        "--runtime",
+        choices=["local-sprout", "local-grid"],
+        default=None,
+        help="Local runtime target (local-sprout or local-grid)",
     )
     p_dep.add_argument("--root", type=Path, default=Path("."), help="Path to repository root")
     p_dep.add_argument(
@@ -538,8 +548,9 @@ def main(argv: list[str] | None = None) -> int:
         "--out", type=Path, default=Path("dist"), help="Output directory for .apkg archive"
     )
     p_dep.add_argument(
-        "--install", action="store_true", help="Deploy/install BLACK into AuraSprout user-space"
+        "--install", action="store_true", help="Deploy/install app into local AuraSprout user-space"
     )
+    p_dep.add_argument("--mvenv", default=None, help="Explicit AuraSeed managed venv name")
     p_dep.add_argument(
         "--editable", action="store_true", default=True, help="Install in editable development mode"
     )
@@ -554,10 +565,41 @@ def main(argv: list[str] | None = None) -> int:
         "--port", type=int, default=8765, help="Override default workbench service port"
     )
     p_dep.add_argument(
+        "--grid-url",
+        default=None,
+        help="AuraGrid node or catalog URL (defaults to AURAGRID_NODE_URL or http://node-local:7077)",
+    )
+    p_dep.add_argument(
+        "--no-reconcile",
+        action="store_false",
+        dest="reconcile",
+        default=True,
+        help="Upload to AuraGrid catalog without immediate deployment reconciliation",
+    )
+    p_dep.add_argument(
         "--publish", type=Path, default=None, help="Publish .apkg to specified catalog directory"
     )
+    p_dep.add_argument(
+        "--catalog-url",
+        default=None,
+        help="Push .apkg to a remote AuraSprout HTTP catalog server URL",
+    )
+    p_dep.add_argument("--token", default=None, help="Bootstrap token for remote HTTP catalog")
+    p_dep.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="File containing remote catalog bootstrap token",
+    )
+    p_dep.add_argument("--git-remote", default=None, help="Git remote URL/name for catalog push")
+    p_dep.add_argument("--git-branch", default=None, help="Git branch for catalog push")
     p_dep.add_argument("--channel", default="stable", help="Catalog release channel")
-    p_dep.add_argument("--status", action="store_true", help="Check AuraSprout deployment status")
+    p_dep.add_argument("--status", action="store_true", help="Check deployment status")
+    p_dep.add_argument(
+        "--targets",
+        action="store_true",
+        help="Inspect available local runtimes and catalog targets",
+    )
     p_dep.add_argument(
         "--sync-manifest", action="store_true", help="Sync app.manifest.json from pyproject.toml"
     )
@@ -908,28 +950,93 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.subcommand == "deploy":
         from black_framework.sprout import (
+            deploy_to_auragrid,
+            get_deploy_targets,
             get_deployment_status,
-            install_black,
-            package_black,
+            install_app,
+            package_app,
+            push_to_catalog,
+            scaffold_app_manifest,
             sync_manifest,
         )
 
         root = args.root.resolve()
 
+        if args.targets:
+            targets_info = get_deploy_targets(root, grid_url=args.grid_url)
+            if args.as_json:
+                print(json.dumps(targets_info, indent=2))
+            else:
+                print(f"DEPLOYMENT TARGETS FOR {targets_info['appId']}:")
+                sprout_t = targets_info["localAuraSprout"]
+                grid_t = targets_info["localAuraGrid"]
+                print(
+                    f"  Local AuraSprout: {'Available' if sprout_t['available'] else 'Not Installed'}"
+                )
+                print(
+                    f"  Local AuraGrid:   {'Reachable' if grid_t['reachable'] else 'Offline'} ({grid_t['url']})"
+                )
+                print(f"  Catalog Sources:  {len(targets_info['catalogSources'])}")
+            return 0
+
         if args.sync_manifest:
-            m_path, m_data = sync_manifest(root)
+            if (root / "src" / "black_framework").is_dir():
+                m_path, m_data = sync_manifest(root)
+            else:
+                m_path, m_data = scaffold_app_manifest(
+                    root, port=args.port, managed_venv=args.mvenv
+                )
             if args.as_json:
                 print(json.dumps(m_data, indent=2))
             else:
-                print(f"[BLACK DEPLOY] Synchronized AuraSprout manifest -> {m_path}")
+                print(f"[BLACK DEPLOY] Synchronized AuraGrid/AuraSprout manifest -> {m_path}")
             return 0
 
+        if args.catalog_url or args.git_remote:
+            res = push_to_catalog(
+                repo_root=root,
+                catalog_url=args.catalog_url,
+                catalog_dir=args.publish,
+                token=args.token,
+                token_file=args.token_file,
+                channel=args.channel,
+                out_dir=args.out,
+                git_remote=args.git_remote,
+                git_branch=args.git_branch,
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                if res.get("success"):
+                    print(f"[BLACK DEPLOY] Pushed to catalog ({res.get('target')}).")
+                else:
+                    print(f"[BLACK DEPLOY] Catalog push failed: {res.get('error')}")
+            return 0 if res.get("success") else 1
+
+        if args.runtime == "local-grid" or args.target == "auragrid":
+            res = deploy_to_auragrid(
+                repo_root=root,
+                grid_url=args.grid_url,
+                reconcile=args.reconcile,
+            )
+            if args.as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                if res.get("success"):
+                    print(
+                        f"[BLACK DEPLOY] Deployed {res.get('appId')} to AuraGrid ({res.get('gridUrl')})."
+                    )
+                else:
+                    print(f"[BLACK DEPLOY] AuraGrid deployment failed: {res.get('error')}")
+            return 0 if res.get("success") else 1
+
         if args.package or args.publish:
-            result = package_black(
+            result = package_app(
                 repo_root=root,
                 out_dir=args.out,
                 channel=args.channel,
                 publish_dir=args.publish,
+                is_black_self=(root / "src" / "black_framework").is_dir(),
             )
             if args.as_json:
                 print(json.dumps(result, indent=2))
@@ -942,18 +1049,19 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  Catalog: {result['publishedTo']}")
             return 0
 
-        if args.install:
-            res = install_black(
+        if args.install or args.runtime == "local-sprout":
+            res = install_app(
                 repo_root=root,
                 editable=args.editable,
                 create_shortcut=args.shortcut,
                 port=args.port,
+                mvenv=args.mvenv,
             )
             if args.as_json:
                 print(json.dumps(res, indent=2))
             else:
                 if res.get("success"):
-                    print("[BLACK DEPLOY] Successfully installed BLACK into AuraSprout:")
+                    print("[BLACK DEPLOY] Successfully installed into local AuraSprout:")
                     details = res.get("details", {})
                     if isinstance(details, dict):
                         print(f"  App ID:      {details.get('appId')}")

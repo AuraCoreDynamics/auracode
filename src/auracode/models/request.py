@@ -124,6 +124,7 @@ class ExecutionPolicy(BaseModel):
     sovereignty: SovereigntyPolicy = SovereigntyPolicy()
     retrieval: RetrievalPolicy = RetrievalPolicy()
     latency: LatencyBudget = LatencyBudget()
+    deterministic_first: bool = True
 
 
 class EngineRequest(BaseModel):
@@ -165,6 +166,7 @@ class ExecutionMetadata(BaseModel):
     degradations: list[DegradationNotice] = []
     backend_warnings: list[str] = []
     routing_context: dict[str, Any] | None = None  # _aura_routing_context from AuraRouter (TG4)
+    deterministic_first: bool | None = None
 
 
 class EngineResponse(BaseModel):

@@ -26,6 +26,55 @@ def _safe_script_json(data: Any) -> str:
     return json.dumps(data).replace("</", "<\\/")
 
 
+def _build_wizard_recommendation(payload: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically translate plain-English intent & NFRs into a technical plan."""
+    app_name = str(payload.get("app_name") or "").strip() or "New App"
+    slug = (
+        "".join(ch if (ch.isalnum() or ch in "-") else "-" for ch in app_name.lower()).strip("-")
+        or "new-app"
+    )
+    interface = str(payload.get("interface") or "web").strip().lower()
+    audience = str(payload.get("audience") or "personal").strip().lower()
+    privacy = str(payload.get("privacy") or "offline").strip().lower()
+    packaging = str(payload.get("packaging") or "auragrid").strip().lower()
+
+    runtime_mode = "LocalOnly"
+    if audience == "team":
+        runtime_mode = "CellSingleton"
+    elif audience == "public":
+        runtime_mode = "Distributed"
+
+    interface_stack = {
+        "web": "Local HTTP web UI (zero-CDN HTML + JSON API)",
+        "cli": "Deterministic Python CLI with --json output",
+        "service": "Managed background service with health & telemetry endpoints",
+        "desktop": "Local web server hosted in native desktop window",
+    }.get(interface, "Python module + CLI")
+
+    sovereignty = "enforce_local_only" if privacy in ("offline", "sensitive") else "standard"
+    use_auragrid = packaging == "auragrid"
+
+    return {
+        "slug": slug,
+        "app_name": app_name,
+        "interface": interface,
+        "interface_stack": interface_stack,
+        "audience": audience,
+        "runtime_mode": runtime_mode,
+        "privacy": privacy,
+        "sovereignty_policy": sovereignty,
+        "packaging": "auragrid" if use_auragrid else "standard",
+        "deliverables": [
+            "Tracked BLACK effort & co-architect audit log",
+            "SBOM dependency graph (black graph)",
+            "AST preflight & deterministic test suite",
+            "app.manifest.json + .apkg/.agp bundle"
+            if use_auragrid
+            else "Standard pyproject.toml + src/ + tests/",
+        ],
+    }
+
+
 def generate_graph_html(
     graph: ArchitectureGraph,
     title: str = "AuraCode | BLACK Oversight Workbench",
@@ -77,20 +126,6 @@ def generate_graph_html(
                 backlog_data = store.list_backlog_items(projects_data[0]["slug"])
         except (KeyError, OSError, ValueError, AttributeError):
             pass
-
-    sprout_summary = {"installed": False, "version": "0.2.0"}
-    try:
-        from black_framework.sprout import get_deployment_status
-
-        sprout_status = get_deployment_status()
-        sprout_summary = {
-            "installed": sprout_status.get("installed", False),
-            "version": sprout_status.get("manifestVersion")
-            or sprout_status.get("version", "0.2.0"),
-            "host_detected": sprout_status.get("host_detected", False),
-        }
-    except (ImportError, OSError, ValueError, RuntimeError, KeyError):
-        pass
 
     # Extract task groups organized by waves from graph
     wave_map: dict[int, list[dict[str, Any]]] = {}
@@ -245,6 +280,76 @@ def generate_graph_html(
       min-height: 0;
       position: relative;
       overflow: hidden;
+    }}
+    .nav-sidebar {{
+      width: 204px;
+      flex-shrink: 0;
+      background-color: var(--bg-mantle);
+      border-right: 1px solid var(--surface);
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      overflow-y: auto;
+    }}
+    .nav-group-label {{
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--text-muted);
+      padding: 10px 8px 4px;
+    }}
+    .nav-sidebar .tab-btn {{
+      text-align: left;
+      width: 100%;
+      padding: 7px 10px;
+    }}
+    .tab-stage {{
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }}
+    .util-page {{
+      width: 100%;
+      height: 100%;
+      overflow-y: auto;
+      padding: 24px 28px;
+      user-select: text;
+    }}
+    .util-container {{
+      max-width: 780px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }}
+    .util-header h2 {{
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 4px;
+    }}
+    .util-header p {{
+      font-size: 13px;
+      color: var(--subtext);
+    }}
+    .util-card {{
+      background: var(--bg-mantle);
+      border: 1px solid var(--surface);
+      border-radius: 6px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }}
+    .util-grid-2 {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
     }}
     .tab-content {{
       display: none;
@@ -892,9 +997,7 @@ def generate_graph_html(
 <body>
   <header>
     <div class="brand">
-      <h1>AuraCode | BLACK Oversight Workbench</h1>
-      <span class="badge">v1.1.0</span>
-      <span class="badge" id="graph-sha-badge">SHA: {stats["graph_sha"]}</span>
+      <h1>AuraCode | BLACK</h1>
       {f'<span class="badge" style="color:var(--yellow);">{effort_title}</span>' if effort_title else ""}
       <div style="display:flex; align-items:center; gap:6px; margin-left:8px;">
         <label for="project-select" style="font-size:11px; text-transform:uppercase; color:var(--subtext); font-weight:700;">Project:</label>
@@ -902,30 +1005,189 @@ def generate_graph_html(
           <option value="ALL">All Projects</option>
         </select>
       </div>
-      <button class="badge-btn" onclick="fetchAndShow('parity')" title="Click to view Code-vs-Docs Parity report">Parity: 0 Disparities</button>
-      <button class="badge-btn" onclick="fetchAndShow('doctor')" title="Click to view System Health (Doctor) report">Doctor: Nominal</button>
-      <button class="badge-btn" onclick="fetchAndShow('sprout')" title="Click to view AuraSprout Deployment status">AuraSprout: v{sprout_summary.get("version", "0.2.0")}</button>
+      <button class="badge-btn" onclick="fetchAndShow('doctor')" title="View system health diagnostics">System Status</button>
     </div>
-    <nav class="nav-tabs">
-      <button id="nav-tab-graph" class="tab-btn active" onclick="switchTab('graph')">Architecture & SBOM</button>
-      <button id="nav-tab-waves" class="tab-btn" onclick="switchTab('waves')">Execution Waves</button>
-      <button id="nav-tab-efforts" class="tab-btn" onclick="switchTab('efforts')">Efforts & Gates & Backlog</button>
-      <button id="nav-tab-coarchitect" class="tab-btn" onclick="switchTab('coarchitect')">Co-Architect Teaming</button>
-      <button id="nav-tab-ops" class="tab-btn" onclick="switchTab('ops')">Ops & Bug Triage</button>
-      <button id="nav-tab-wal" class="tab-btn" onclick="switchTab('wal')">WAL & Context Pressure</button>
-      <button id="nav-tab-epics" class="tab-btn" onclick="switchTab('epics')">Epics & Cross-Project DAG</button>
-    </nav>
     <div class="header-actions">
       <button id="btn-header-new-effort" class="btn btn-primary" onclick="openNewEffortModal()" title="Start a new engineering effort in current project">+ New Effort</button>
       <button id="btn-header-new-epic" class="btn btn-secondary" onclick="openNewEpicModal()" title="Start a new cross-project epic">+ New Epic</button>
-      <button class="btn" onclick="toggleRaw('mermaid')">Raw Mermaid</button>
-      <button class="btn" onclick="toggleRaw('cytoscape')">Cytoscape JSON</button>
     </div>
   </header>
 
   <main>
+    <nav class="nav-sidebar" aria-label="Workspace navigation">
+      <div class="nav-group-label" style="padding-top:2px;">Create &amp; Ship</div>
+      <button id="nav-tab-build" class="tab-btn active" onclick="switchTab('build')">Build App</button>
+      <button id="nav-tab-efforts" class="tab-btn" onclick="switchTab('efforts')">Apps &amp; Efforts</button>
+      <button id="nav-tab-deploy" class="tab-btn" onclick="switchTab('deploy')">Deploy</button>
+
+      <div class="nav-group-label">Architect Workbench</div>
+      <button id="nav-tab-graph" class="tab-btn" onclick="switchTab('graph')">Architecture &amp; SBOM</button>
+      <button id="nav-tab-waves" class="tab-btn" onclick="switchTab('waves')">Execution Waves</button>
+      <button id="nav-tab-coarchitect" class="tab-btn" onclick="switchTab('coarchitect')">Co-Architect</button>
+      <button id="nav-tab-ops" class="tab-btn" onclick="switchTab('ops')">Runtime Ops</button>
+      <button id="nav-tab-wal" class="tab-btn" onclick="switchTab('wal')">Audit Log (WAL)</button>
+      <button id="nav-tab-epics" class="tab-btn" onclick="switchTab('epics')">Epics</button>
+    </nav>
+
+    <div class="tab-stage">
+    <!-- Entry Page: Build App (Socratic Outcome Intake) -->
+    <section id="tab-build" class="tab-content active">
+      <div class="util-page">
+        <div class="util-container">
+          <div class="util-header">
+            <h2>Build Software</h2>
+            <p>Describe what you want the software to do and how it will be used. AuraCode turns your answers into a repeatable plan with tracked dependencies and audit records.</p>
+          </div>
+          <div class="util-card">
+            <div class="form-group">
+              <label for="wiz-name">1. App or Project Name</label>
+              <input id="wiz-name" class="form-control" placeholder="e.g. Invoice Organizer, Sensor Monitor, Inventory Tracker" />
+            </div>
+            <div class="form-group">
+              <label for="wiz-outcome">2. What should it do? (Desired Outcome)</label>
+              <textarea id="wiz-outcome" class="form-control" rows="3" placeholder="Explain in plain language what problem this solves and what a working first version looks like..."></textarea>
+            </div>
+            <div class="util-grid-2">
+              <div class="form-group">
+                <label for="wiz-interface">3. How will people use it?</label>
+                <select id="wiz-interface" class="form-control">
+                  <option value="web">Simple Web Interface (Browser)</option>
+                  <option value="cli">Command-Line / Script Helper</option>
+                  <option value="service">Automated Background Service / API</option>
+                  <option value="desktop">Desktop Tool</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="wiz-audience">4. Who will run it?</label>
+                <select id="wiz-audience" class="form-control">
+                  <option value="personal">Just me on my computer</option>
+                  <option value="team">A local team or private network</option>
+                  <option value="public">Broader / shared deployment</option>
+                </select>
+              </div>
+            </div>
+            <div class="util-grid-2">
+              <div class="form-group">
+                <label for="wiz-privacy">5. Privacy &amp; Connectivity</label>
+                <select id="wiz-privacy" class="form-control">
+                  <option value="offline">100% Offline &amp; Local Data Only</option>
+                  <option value="standard">Standard (Network/Cloud Allowed)</option>
+                  <option value="sensitive">Sensitive Data (Strict Local Audit)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="wiz-packaging">6. Packaging &amp; Runtime Style</label>
+                <select id="wiz-packaging" class="form-control">
+                  <option value="auragrid">AuraGrid / AuraSprout App (Easy Local &amp; Catalog Deploy)</option>
+                  <option value="standard">Standard Standalone Software (No AuraGrid Coupling)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="wiz-dir">7. Workspace Folder (Optional — leave blank to track plan only)</label>
+              <input id="wiz-dir" class="form-control" placeholder="e.g. C:\\projects\\my-app" />
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+              <span id="wiz-feedback" style="font-size:12px; color:var(--subtext);"></span>
+              <button id="btn-wiz-create" class="btn btn-primary" onclick="submitWizardCreate()">Create Plan &amp; Initialize</button>
+            </div>
+          </div>
+          <div id="wiz-result-card" class="util-card" style="display:none;">
+            <strong style="font-size:13px; color:var(--green);">Plan &amp; Tracked Effort Initialized</strong>
+            <pre id="wiz-result-output" style="background:var(--bg-crust); color:var(--text); font-family:monospace; font-size:12px; padding:10px; border-radius:4px; overflow:auto; margin:0;"></pre>
+            <div style="display:flex; gap:8px;">
+              <button class="btn" onclick="switchTab('efforts')">View in Apps &amp; Efforts</button>
+              <button class="btn" onclick="switchTab('deploy')">Go to Deploy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Deploy Page: Local Runtimes & Remote Managed Catalog -->
+    <section id="tab-deploy" class="tab-content">
+      <div class="util-page">
+        <div class="util-container">
+          <div class="util-header">
+            <h2>Deploy Application</h2>
+            <p>Install to a local AuraSprout or AuraGrid runtime, or publish to a remote managed catalog.</p>
+          </div>
+          <div class="util-card">
+            <div style="display:flex; gap:8px; align-items:flex-end;">
+              <div class="form-group" style="flex:1;">
+                <label for="deploy-root">Application Folder</label>
+                <input id="deploy-root" class="form-control" value="." />
+              </div>
+              <button id="btn-deploy-refresh" class="btn" onclick="refreshDeployTargets()">Check Targets</button>
+            </div>
+            <div id="deploy-targets-summary" style="font-size:12px; color:var(--subtext);">Click "Check Targets" to inspect manifest readiness, local runtimes, and configured catalogs.</div>
+          </div>
+          <div class="util-card">
+            <div class="form-group">
+              <label for="deploy-target-mode">Deployment Destination</label>
+              <select id="deploy-target-mode" class="form-control" onchange="onDeployModeChange(this.value)">
+                <option value="local-sprout">Local Runtime — AuraSprout User-Space</option>
+                <option value="local-grid">Local / Remote Runtime — AuraGrid Node</option>
+                <option value="remote-catalog">Remote Managed Catalog — AuraSprout HTTP Server</option>
+                <option value="local-catalog">Catalog Directory / Git Catalog</option>
+                <option value="package">Build Verified .apkg Archive Only</option>
+              </select>
+            </div>
+            <div id="deploy-fields-sprout" class="util-grid-2">
+              <div class="form-group">
+                <label for="deploy-port">Service Port</label>
+                <input id="deploy-port" type="number" class="form-control" value="8765" />
+              </div>
+              <div class="form-group">
+                <label for="deploy-mvenv">AuraSeed Managed Venv (Optional)</label>
+                <input id="deploy-mvenv" class="form-control" placeholder="Auto from app.manifest.json" />
+              </div>
+            </div>
+            <div id="deploy-fields-grid" class="form-group" style="display:none;">
+              <label for="deploy-grid-url">AuraGrid Node URL</label>
+              <input id="deploy-grid-url" class="form-control" placeholder="http://node-local:7077" />
+            </div>
+            <div id="deploy-fields-remote-catalog" style="display:none; flex-direction:column; gap:10px;">
+              <div class="util-grid-2">
+                <div class="form-group">
+                  <label for="deploy-catalog-url">Catalog Server URL</label>
+                  <input id="deploy-catalog-url" class="form-control" placeholder="http://127.0.0.1:8780" />
+                </div>
+                <div class="form-group">
+                  <label for="deploy-catalog-token">Bootstrap Token</label>
+                  <input id="deploy-catalog-token" type="password" class="form-control" placeholder="Token or AURASPROUT_UI_TOKEN" />
+                </div>
+              </div>
+            </div>
+            <div id="deploy-fields-local-catalog" class="form-group" style="display:none;">
+              <label for="deploy-catalog-dir">Catalog Directory Path</label>
+              <input id="deploy-catalog-dir" class="form-control" placeholder="C:\\path\\to\\catalog" />
+            </div>
+            <div class="util-grid-2">
+              <div class="form-group">
+                <label for="deploy-channel">Release Channel</label>
+                <select id="deploy-channel" class="form-control">
+                  <option value="stable">stable</option>
+                  <option value="preview">preview</option>
+                  <option value="canary">canary</option>
+                  <option value="nightly">nightly</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:flex-end; justify-content:flex-end;">
+                <button id="btn-deploy-execute" class="btn btn-primary" onclick="executeDeployAction()">Run Deployment</button>
+              </div>
+            </div>
+          </div>
+          <div class="util-card">
+            <strong style="font-size:12px; color:var(--subtext);">Deployment Output</strong>
+            <pre id="deploy-result-output" style="background:var(--bg-crust); color:var(--green); font-family:monospace; font-size:12px; padding:10px; border-radius:4px; min-height:90px; max-height:260px; overflow:auto; margin:0;">Ready.</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Tab 1: Architecture & SBOM Graph -->
-    <section id="tab-graph" class="tab-content active">
+    <section id="tab-graph" class="tab-content">
       <div class="graph-stage" id="graph-stage">
         <div class="graph-controls" id="graph-zoom-mode" style="flex-wrap:wrap; max-width:calc(100% - 28px);">
           <div style="display:flex; align-items:center; gap:6px;">
@@ -939,11 +1201,11 @@ def generate_graph_html(
           </div>
           <div style="display:flex; align-items:center; gap:6px; border-left:1px solid var(--surface); padding-left:8px;">
             <label style="font-size:11px; text-transform:uppercase; color:var(--teal); font-weight:700;">Granularity:</label>
-            <button id="btn-clusters-mode" class="pill-filter zoom-pill active" onclick="setGraphZoomMode('clusters')">Macro Clusters (Default)</button>
+            <button id="btn-clusters-mode" class="pill-filter zoom-pill active" onclick="setGraphZoomMode('clusters')">Macro Clusters</button>
             <select id="cluster-focus-select" class="dropdown-select" onchange="onClusterFocusChange(this.value)">
               <option value="">Zoom Subsystem...</option>
             </select>
-            <button id="btn-spaghetti-mode" class="pill-filter zoom-pill" onclick="setGraphZoomMode('spaghetti')">Spaghetti Monster (Full AST)</button>
+            <button id="btn-spaghetti-mode" class="pill-filter zoom-pill" onclick="setGraphZoomMode('spaghetti')">Full AST</button>
           </div>
           <input type="text" id="search-input" class="search-input" placeholder="Search symbol, module, task...">
           <button class="pill-filter kind-pill active" onclick="setKindFilter('ALL')">All</button>
@@ -953,15 +1215,12 @@ def generate_graph_html(
           <button class="pill-filter kind-pill" onclick="setKindFilter('TASK_GROUP')">Tasks</button>
           <button class="pill-filter kind-pill" onclick="setKindFilter('RESOURCE')">Resources</button>
           <button class="btn" onclick="resetView()">Reset View</button>
+          <button class="btn" onclick="toggleRaw('mermaid')">Mermaid</button>
+          <button class="btn" onclick="toggleRaw('cytoscape')">JSON</button>
         </div>
-        <div id="graph-empty-overlay" style="display:none; position:absolute; inset:0; flex-direction:column; align-items:center; justify-content:center; gap:12px; z-index:10; background:rgba(24,24,37,0.88);">
-          <p style="color:var(--text); font-size:15px; font-weight:600;">No Nodes in Current Graph View</p>
-          <p style="color:var(--subtext); font-size:12px;">Choose a source below to build and visualize its dependency graph:</p>
-          <div style="display:flex; gap:10px;">
-            <button class="btn" onclick="loadGraphForProject('black')">Load 'black' AST</button>
-            <button class="btn" onclick="loadGraphForProject('aurasprout')">Load 'aurasprout' AST</button>
-            <button class="btn" onclick="loadGraphForEpic()">Load Active Epic DAG</button>
-          </div>
+        <div id="graph-empty-overlay" style="display:none; position:absolute; inset:0; flex-direction:column; align-items:center; justify-content:center; gap:8px; z-index:10; background:rgba(24,24,37,0.88);">
+          <p style="color:var(--text); font-size:14px; font-weight:600;">No Nodes in Current View</p>
+          <p style="color:var(--subtext); font-size:12px;">Select a project in the top bar or switch between Codebase, Effort, and Epic views.</p>
         </div>
         <svg id="graph-svg">
           <defs>
@@ -1142,21 +1401,10 @@ def generate_graph_html(
       </div>
     </section>
 
-    <!-- Tab 4: WAL & Context Pressure -->
+    <!-- Tab 4: Audit Log (WAL) -->
     <section id="tab-wal" class="tab-content">
-      <div class="pressure-gauge-card">
-        <div>
-          <h3 style="font-size: 14px; margin-bottom: 4px;">Context Window Pressure</h3>
-          <p style="font-size: 12px; color: var(--text-muted);">Deterministic turn token tracking & safety threshold</p>
-        </div>
-        <div class="gauge-bar-bg">
-          <div class="gauge-bar-fill"></div>
-        </div>
-        <div style="font-size: 13px; font-weight: 600; color: var(--green);">24% (Normal)</div>
-      </div>
-
       <div class="table-container">
-        <h2 style="font-size: 15px; color: var(--teal); margin-bottom: 12px;">Write-Ahead Log (WAL) Live Event Stream</h2>
+        <h2 style="font-size: 15px; color: var(--teal); margin-bottom: 12px;">Write-Ahead Log (WAL) Audit Stream</h2>
         <div class="wal-stream" id="wal-stream">
           <!-- Injected via JS -->
         </div>
@@ -1165,27 +1413,8 @@ def generate_graph_html(
 
     <!-- Tab 5: Epics & Cross-Project DAG -->
     <section id="tab-epics" class="tab-content">
-      <div style="padding: 16px 20px; overflow-y: auto; height: 100%;">
+      <div style="padding: 16px 20px; overflow-y: auto; height: 100%; width: 100%;">
         <div id="epic-progression-card" class="pipeline-card"></div>
-        <div class="metrics-grid" style="margin-bottom: 16px;">
-          <div class="metric-card">
-            <span class="metric-val" id="metric-total-epics">0</span>
-            <span class="metric-lbl">Cross-Project Epics</span>
-          </div>
-          <div class="metric-card">
-            <span class="metric-val" id="metric-epic-efforts">0</span>
-            <span class="metric-lbl">Member Efforts</span>
-          </div>
-          <div class="metric-card">
-            <span class="metric-val" id="metric-epic-tgs">0</span>
-            <span class="metric-lbl">Total Task Groups</span>
-          </div>
-          <div class="metric-card">
-            <span class="metric-val" id="metric-epic-pct">0%</span>
-            <span class="metric-lbl">Multi-Repo Progress</span>
-          </div>
-        </div>
-
         <div style="display:grid; grid-template-columns: 360px 1fr; gap: 16px;">
           <div class="panel">
             <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center;">
@@ -1279,6 +1508,7 @@ def generate_graph_html(
         </div>
       </div>
     </section>
+    </div>
   </main>
 
   <!-- Modal: New Effort -->
@@ -1438,6 +1668,124 @@ def generate_graph_html(
         loadCoArchitectData();
       }} else if (tabId === 'ops') {{
         loadOpsDashboard();
+      }} else if (tabId === 'deploy') {{
+        refreshDeployTargets();
+      }} else if (tabId === 'graph') {{
+        renderGraphSVG();
+        resetView();
+      }}
+    }}
+
+    // --- Socratic Build Wizard ---
+    async function submitWizardCreate() {{
+      const nameEl = document.getElementById('wiz-name');
+      const outcomeEl = document.getElementById('wiz-outcome');
+      const fb = document.getElementById('wiz-feedback');
+      const resultCard = document.getElementById('wiz-result-card');
+      const resultOut = document.getElementById('wiz-result-output');
+
+      const appName = nameEl ? nameEl.value.trim() : '';
+      const outcome = outcomeEl ? outcomeEl.value.trim() : '';
+      if (!appName || !outcome) {{
+        if (fb) fb.innerHTML = '<span style="color:var(--red);">Please enter an app name and what it should do.</span>';
+        return;
+      }}
+      if (fb) fb.innerText = 'Creating plan & initializing effort...';
+      try {{
+        const res = await fetch('/api/wizard/create', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            app_name: appName,
+            outcome: outcome,
+            interface: document.getElementById('wiz-interface')?.value || 'web',
+            audience: document.getElementById('wiz-audience')?.value || 'personal',
+            privacy: document.getElementById('wiz-privacy')?.value || 'offline',
+            packaging: document.getElementById('wiz-packaging')?.value || 'auragrid',
+            target_dir: document.getElementById('wiz-dir')?.value.trim() || ''
+          }})
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          if (fb) fb.innerHTML = `<span style="color:var(--red);">${{escHtml(data.error || 'Creation failed')}}</span>`;
+          return;
+        }}
+        if (fb) fb.innerHTML = '<span style="color:var(--green);">Plan ready and effort tracked.</span>';
+        if (resultCard) resultCard.style.display = 'flex';
+        if (resultOut) resultOut.innerText = JSON.stringify(data, null, 2);
+        const effRes = await fetch('/api/efforts');
+        if (effRes.ok) {{
+          effortsData = await effRes.json();
+          populateEffortsAndBacklog();
+        }}
+      }} catch (err) {{
+        if (fb) fb.innerHTML = `<span style="color:var(--red);">Error: ${{escHtml(err)}}</span>`;
+      }}
+    }}
+
+    // --- Deploy Page ---
+    function onDeployModeChange(mode) {{
+      const show = (id, visible, flexCol) => {{
+        const el = document.getElementById(id);
+        if (el) el.style.display = visible ? (flexCol ? 'flex' : 'grid') : 'none';
+      }};
+      show('deploy-fields-sprout', mode === 'local-sprout', false);
+      const gridEl = document.getElementById('deploy-fields-grid');
+      if (gridEl) gridEl.style.display = mode === 'local-grid' ? 'flex' : 'none';
+      show('deploy-fields-remote-catalog', mode === 'remote-catalog', true);
+      const localCatEl = document.getElementById('deploy-fields-local-catalog');
+      if (localCatEl) localCatEl.style.display = mode === 'local-catalog' ? 'flex' : 'none';
+    }}
+
+    async function refreshDeployTargets() {{
+      const root = document.getElementById('deploy-root')?.value.trim() || '.';
+      const gridUrl = document.getElementById('deploy-grid-url')?.value.trim() || '';
+      const summary = document.getElementById('deploy-targets-summary');
+      if (summary) summary.innerText = 'Checking local runtimes and catalog targets...';
+      try {{
+        const qs = new URLSearchParams({{ repo: root }});
+        if (gridUrl) qs.set('grid_url', gridUrl);
+        const res = await fetch('/api/deploy/targets?' + qs.toString());
+        const data = await res.json();
+        if (!res.ok) {{
+          if (summary) summary.innerText = data.error || 'Could not inspect deploy targets.';
+          return;
+        }}
+        const sproutTxt = data.localAuraSprout?.available ? `Available (${{data.localAuraSprout.runnerType}})` : 'Not detected';
+        const gridTxt = data.localAuraGrid?.reachable ? `Reachable (${{data.localAuraGrid.url}})` : `Offline (${{data.localAuraGrid?.url || 'node-local:7077'}})`;
+        const manTxt = data.manifestValid ? `Valid (v${{data.manifestVersion || '?'}})` : (data.manifestExists ? 'Invalid manifest' : 'Will auto-scaffold on deploy');
+        if (summary) {{
+          summary.innerHTML = `App: <strong>${{escHtml(data.appId)}}</strong> &middot; Manifest: <strong>${{escHtml(manTxt)}}</strong> &middot; AuraSprout: <strong>${{escHtml(sproutTxt)}}</strong> &middot; AuraGrid: <strong>${{escHtml(gridTxt)}}</strong>`;
+        }}
+      }} catch (err) {{
+        if (summary) summary.innerText = 'Target check failed: ' + err;
+      }}
+    }}
+
+    async function executeDeployAction() {{
+      const out = document.getElementById('deploy-result-output');
+      const mode = document.getElementById('deploy-target-mode')?.value || 'local-sprout';
+      if (out) out.innerText = `Running deterministic deployment (${{mode}})...`;
+      try {{
+        const res = await fetch('/api/deploy/execute', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            target: mode,
+            repo_root: document.getElementById('deploy-root')?.value.trim() || '.',
+            port: parseInt(document.getElementById('deploy-port')?.value || '8765', 10),
+            mvenv: document.getElementById('deploy-mvenv')?.value.trim() || '',
+            grid_url: document.getElementById('deploy-grid-url')?.value.trim() || '',
+            catalog_url: document.getElementById('deploy-catalog-url')?.value.trim() || '',
+            token: document.getElementById('deploy-catalog-token')?.value || '',
+            catalog_dir: document.getElementById('deploy-catalog-dir')?.value.trim() || '',
+            channel: document.getElementById('deploy-channel')?.value || 'stable'
+          }})
+        }});
+        const data = await res.json();
+        if (out) out.innerText = JSON.stringify(data, null, 2);
+      }} catch (err) {{
+        if (out) out.innerText = 'Deployment error: ' + err;
       }}
     }}
 
@@ -3581,6 +3929,24 @@ OPENAPI_SPEC: dict[str, Any] = {
                 "responses": {"200": {"description": "Deployment status"}},
             }
         },
+        "/api/deploy/targets": {
+            "get": {
+                "summary": "Inspect local runtimes and catalog deployment targets",
+                "responses": {"200": {"description": "Deployment target readiness"}},
+            }
+        },
+        "/api/deploy/execute": {
+            "post": {
+                "summary": "Execute deterministic deployment to local runtime or remote catalog",
+                "responses": {"200": {"description": "Deployment result"}},
+            }
+        },
+        "/api/wizard/create": {
+            "post": {
+                "summary": "Create deterministic plan and effort from outcome-driven answers",
+                "responses": {"201": {"description": "Plan and effort created"}},
+            }
+        },
         "/api/doctor": {
             "get": {
                 "summary": "Run BLACK framework diagnostics",
@@ -3803,6 +4169,14 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
             status = get_deployment_status()
             status["environment"] = get_sprout_env()
             self._send_json(status)
+        elif parsed.path == "/api/deploy/targets":
+            from black_framework.sprout import get_deploy_targets
+
+            qs = urllib.parse.parse_qs(parsed.query)
+            repo_param = qs.get("repo", [""])[0]
+            grid_url_param = qs.get("grid_url", [""])[0] or None
+            target_repo = Path(repo_param).resolve() if repo_param else self._get_repo_root()
+            self._send_json(get_deploy_targets(target_repo, grid_url=grid_url_param))
         elif parsed.path == "/api/doctor":
             from black_framework.doctor import run_doctor
 
@@ -4213,6 +4587,142 @@ class BlackUiRequestHandler(http.server.BaseHTTPRequestHandler):
                 {"status": "ATTACHED", "epic_id": epic_id, "effort_id": effort_id},
                 200,
             )
+
+        elif parsed.path == "/api/wizard/create":
+            app_name = str(payload.get("app_name") or "").strip()
+            outcome = str(payload.get("outcome") or "").strip()
+            if not app_name or not outcome:
+                self._send_json({"error": "Fields 'app_name' and 'outcome' are required"}, 400)
+                return
+
+            rec = _build_wizard_recommendation(payload)
+            target_dir_raw = str(payload.get("target_dir") or "").strip()
+            repos = [str(Path(target_dir_raw).resolve())] if target_dir_raw else []
+            scaffolded_manifest: str | None = None
+
+            if target_dir_raw:
+                from black_framework.sprout import scaffold_app_manifest
+
+                dest = Path(target_dir_raw).resolve()
+                dest.mkdir(parents=True, exist_ok=True)
+                if rec["packaging"] == "auragrid":
+                    m_path, _ = scaffold_app_manifest(
+                        dest,
+                        app_id=rec["slug"],
+                        name=rec["app_name"],
+                        description=outcome,
+                        mode=rec["runtime_mode"],
+                        write=True,
+                    )
+                    scaffolded_manifest = str(m_path)
+
+            effort_info: dict[str, Any] = {}
+            if self.store:
+                self.store.configure_project(
+                    rec["slug"],
+                    name=rec["app_name"],
+                    repos=repos,
+                )
+                effort_info = self.store.init_effort(
+                    project_slug=rec["slug"],
+                    title=rec["app_name"],
+                    charter_text=outcome,
+                    phase="co-architect",
+                    repos=repos,
+                )
+                eff_id = effort_info.get("effort_id", "")
+                if eff_id:
+                    self.store.record_co_architect_decision(
+                        eff_id,
+                        "Outcome & Interface",
+                        rec["interface_stack"],
+                        rationale=outcome,
+                        actor="black-wizard",
+                    )
+                    self.store.record_co_architect_decision(
+                        eff_id,
+                        "Privacy & Packaging",
+                        f"{rec['sovereignty_policy']} / {rec['packaging']} ({rec['runtime_mode']})",
+                        rationale="Derived deterministically from non-functional intake",
+                        actor="black-wizard",
+                    )
+
+            self._send_json(
+                {
+                    "status": "CREATED",
+                    "project_slug": rec["slug"],
+                    "effort": effort_info,
+                    "recommendation": rec,
+                    "manifest_path": scaffolded_manifest,
+                },
+                201,
+            )
+
+        elif parsed.path == "/api/deploy/execute":
+            from black_framework.sprout import (
+                deploy_to_auragrid,
+                install_app,
+                package_app,
+                push_to_catalog,
+            )
+
+            target = str(payload.get("target") or "local-sprout").strip()
+            repo_raw = str(payload.get("repo_root") or ".").strip() or "."
+            target_repo = self._get_repo_root() if repo_raw == "." else Path(repo_raw).resolve()
+            channel = str(payload.get("channel") or "stable").strip() or "stable"
+
+            if target == "local-sprout":
+                res = install_app(
+                    repo_root=target_repo,
+                    port=int(payload.get("port") or 8765),
+                    mvenv=str(payload.get("mvenv") or "").strip() or None,
+                )
+            elif target == "local-grid":
+                res = deploy_to_auragrid(
+                    repo_root=target_repo,
+                    grid_url=str(payload.get("grid_url") or "").strip() or None,
+                    reconcile=bool(payload.get("reconcile", True)),
+                )
+            elif target == "remote-catalog":
+                cat_url = str(payload.get("catalog_url") or "").strip()
+                if not cat_url:
+                    self._send_json(
+                        {"error": "Field 'catalog_url' is required for remote-catalog"}, 400
+                    )
+                    return
+                res = push_to_catalog(
+                    repo_root=target_repo,
+                    catalog_url=cat_url,
+                    token=str(payload.get("token") or "").strip() or None,
+                    channel=channel,
+                )
+            elif target == "local-catalog":
+                cat_dir = str(payload.get("catalog_dir") or "").strip()
+                if not cat_dir:
+                    self._send_json(
+                        {"error": "Field 'catalog_dir' is required for local-catalog"}, 400
+                    )
+                    return
+                res = push_to_catalog(
+                    repo_root=target_repo,
+                    catalog_dir=cat_dir,
+                    channel=channel,
+                )
+            elif target == "package":
+                out_dir_raw = str(payload.get("out_dir") or "").strip()
+                out_dir = Path(out_dir_raw).resolve() if out_dir_raw else target_repo / "dist"
+                pkg = package_app(
+                    repo_root=target_repo,
+                    out_dir=out_dir,
+                    channel=channel,
+                    is_black_self=(target_repo / "src" / "black_framework").is_dir(),
+                )
+                res = {"success": True, "target": "package", **pkg}
+            else:
+                self._send_json({"error": f"Unknown deployment target: {target}"}, 400)
+                return
+
+            self._send_json(res, 200 if res.get("success", True) else 400)
 
         else:
             self.send_error(404, "Not Found")

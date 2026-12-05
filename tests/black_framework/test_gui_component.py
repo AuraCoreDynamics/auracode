@@ -244,6 +244,10 @@ def test_graph_cluster_default_and_spaghetti_mode_toggle(browser_driver, seeded_
     url = seeded_workbench_server["base_url"]
     browser_driver.get(url)
 
+    graph_tab_btn = browser_driver.find_element(By.ID, "nav-tab-graph")
+    graph_tab_btn.click()
+    WebDriverWait(browser_driver, 5).until(EC.visibility_of_element_located((By.ID, "tab-graph")))
+
     clusters_btn = browser_driver.find_element(By.ID, "btn-clusters-mode")
     spaghetti_btn = browser_driver.find_element(By.ID, "btn-spaghetti-mode")
     assert "active" in (clusters_btn.get_attribute("class") or "")
@@ -341,4 +345,30 @@ def test_gui_create_effort_and_epic_modals(browser_driver, seeded_workbench_serv
         lambda d: (
             "Cross-Mesh Unified Telemetry Fabric" in d.find_element(By.ID, "epics-table-body").text
         )
+    )
+
+
+def test_simplified_build_and_deploy_pages(browser_driver, seeded_workbench_server):
+    """Verify simplified Build App default page and Deploy page render and submit cleanly."""
+    url = seeded_workbench_server["base_url"]
+    browser_driver.get(url)
+
+    # Entry page should be Build App (#tab-build)
+    WebDriverWait(browser_driver, 5).until(EC.visibility_of_element_located((By.ID, "tab-build")))
+    browser_driver.find_element(By.ID, "wiz-name").send_keys("Order Tracker")
+    browser_driver.find_element(By.ID, "wiz-outcome").send_keys(
+        "Track local orders offline with auditable exports."
+    )
+    browser_driver.find_element(By.ID, "btn-wiz-create").click()
+
+    WebDriverWait(browser_driver, 5).until(
+        EC.visibility_of_element_located((By.ID, "wiz-result-card"))
+    )
+    assert "order-tracker" in browser_driver.find_element(By.ID, "wiz-result-output").text
+
+    # Switch to Deploy page
+    browser_driver.find_element(By.ID, "nav-tab-deploy").click()
+    WebDriverWait(browser_driver, 5).until(EC.visibility_of_element_located((By.ID, "tab-deploy")))
+    WebDriverWait(browser_driver, 5).until(
+        lambda d: "App:" in d.find_element(By.ID, "deploy-targets-summary").text
     )

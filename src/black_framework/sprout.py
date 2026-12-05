@@ -8,6 +8,7 @@ Maintains zero required external runtime dependencies (pure standard library fal
 from __future__ import annotations
 
 import hashlib
+import http.cookiejar
 import json
 import os
 import platform
@@ -15,6 +16,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -24,10 +28,16 @@ __all__ = [
     "SPROUT_APP_ID",
     "validate_manifest",
     "generate_default_manifest",
+    "scaffold_app_manifest",
     "sync_manifest",
     "find_aurasprout",
+    "package_app",
     "package_black",
+    "install_app",
     "install_black",
+    "deploy_to_auragrid",
+    "push_to_catalog",
+    "get_deploy_targets",
     "get_deployment_status",
     "get_sprout_env",
     "check_sprout_deployment",
@@ -239,6 +249,92 @@ def sync_manifest(repo_root: Path | str = ".") -> tuple[Path, dict[str, Any]]:
     return manifest_path, manifest_data
 
 
+def _slugify_app_id(raw: str) -> str:
+    cleaned = "".join(ch if (ch.isalnum() or ch in "-_.") else "-" for ch in raw.strip().lower())
+    cleaned = cleaned.strip("-_.")
+    return cleaned or "aura-app"
+
+
+def _detect_entry_script(root: Path) -> str:
+    for cand in ("app.py", "main.py", "server.py", "src/app.py", "src/main.py"):
+        if (root / cand).is_file():
+            return cand
+    return "app.py"
+
+
+def scaffold_app_manifest(
+    repo_root: Path | str = ".",
+    *,
+    app_id: str | None = None,
+    name: str | None = None,
+    description: str | None = None,
+    runtime: str = "Python",
+    mode: str = "LocalOnly",
+    script_path: str | None = None,
+    port: int = 8765,
+    managed_venv: str | None = None,
+    write: bool = True,
+) -> tuple[Path, dict[str, Any]]:
+    """Generate and optionally write a valid auragrid-api app.manifest.json for any user app."""
+    root = Path(repo_root).resolve()
+    pkg_name, version, pkg_desc = _read_project_version(root)
+    resolved_id = _slugify_app_id(
+        app_id or (pkg_name if (root / "pyproject.toml").is_file() else root.name)
+    )
+    resolved_name = name or resolved_id.replace("-", " ").replace("_", " ").title()
+    resolved_desc = description or pkg_desc or f"{resolved_name} application"
+    resolved_script = script_path or _detect_entry_script(root)
+    resolved_venv = managed_venv or f"sprout-{resolved_id}"
+    valid_mode = mode if mode in ("LocalOnly", "CellSingleton", "Distributed") else "LocalOnly"
+    valid_runtime = (
+        runtime
+        if runtime in ("Python", "Container", "CSharp", "PowerShell", "Wasm", "WrappedTask")
+        else "Python"
+    )
+
+    manifest: dict[str, Any] = {
+        "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
+        "appId": resolved_id,
+        "name": resolved_name,
+        "version": version,
+        "description": resolved_desc,
+        "services": [
+            {
+                "masId": f"{resolved_id}-service",
+                "displayName": resolved_name,
+                "mode": valid_mode,
+                "runtime": valid_runtime,
+                "pythonConfig": {
+                    "scriptPath": resolved_script,
+                    "pythonExecutable": "python",
+                    "arguments": f"--port {int(port)}",
+                    "managedVenv": resolved_venv,
+                    "managedVenvName": resolved_venv,
+                },
+            }
+        ],
+        "guiEntryPoints": [
+            {
+                "name": "main",
+                "context": valid_runtime,
+                "entryCommand": f"python {resolved_script} --port {{port}}",
+                "description": f"Launch {resolved_name}",
+            }
+        ],
+        "distribution": {
+            "channels": ["stable"],
+            "entrypointCommand": f"python {resolved_script} --port {{port}}",
+            "defaultPort": int(port),
+            "createDesktopShortcut": True,
+            "createLaunchers": True,
+        },
+    }
+    manifest_path = root / SPROUT_MANIFEST_NAME
+    if write:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest_path, manifest
+
+
 def _resolve_sprout_user_root() -> Path:
     """Resolve AuraSprout user data root directory across OS platforms."""
     env_root = os.environ.get("AURASPROUT_HOME")
@@ -261,6 +357,7 @@ def _resolve_sprout_user_root() -> Path:
 def find_aurasprout(
     cell_root: Path | str | None = None,
     user_root: Path | str | None = None,
+    app_id: str = SPROUT_APP_ID,
 ) -> dict[str, Any]:
     """Discover available AuraSprout runners, executables, bootstrappers, and installed state."""
     u_root = Path(user_root).resolve() if user_root else _resolve_sprout_user_root()
@@ -333,7 +430,7 @@ def find_aurasprout(
         except (ImportError, ValueError):
             pass
 
-    # 4. Check registry for BLACK's installed record
+    # 4. Check registry for target app's installed record
     registry_file = u_root / "installed_apps.json"
     is_installed = False
     active_version: str | None = None
@@ -343,15 +440,15 @@ def find_aurasprout(
         try:
             reg_data = json.loads(registry_file.read_text(encoding="utf-8"))
             apps = reg_data.get("apps", {})
-            if SPROUT_APP_ID in apps:
+            if app_id in apps:
                 is_installed = True
-                install_record = apps[SPROUT_APP_ID]
+                install_record = apps[app_id]
                 active_version = install_record.get("version")
         except (json.JSONDecodeError, OSError):
             pass
 
     # Also check app_dir active_version.json if present
-    app_active_file = u_root / "apps" / SPROUT_APP_ID / "active_version.json"
+    app_active_file = u_root / "apps" / app_id / "active_version.json"
     if app_active_file.is_file() and not active_version:
         try:
             act_data = json.loads(app_active_file.read_text(encoding="utf-8"))
@@ -403,30 +500,74 @@ def _copy_clean_tree(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore)
 
 
-def package_black(
+def _build_deterministic_archive(
+    root: Path,
+    manifest: dict[str, Any],
+    out_path: Path,
+    wheelhouse_dir: Path | str | None = None,
+) -> tuple[str, int]:
+    """Create a deterministic ZIP-based .apkg/.agp archive and return (sha256, size_bytes)."""
+    app_id = str(manifest.get("appId") or "aura-app")
+    staging = Path(tempfile.mkdtemp(prefix=f"black_pkg_{app_id}_"))
+    try:
+        src_dst = staging / "src"
+        src_dst.mkdir(parents=True, exist_ok=True)
+        _copy_clean_tree(root, src_dst)
+
+        manifest_file = staging / SPROUT_MANIFEST_NAME
+        manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        if wheelhouse_dir:
+            wh_path = Path(wheelhouse_dir).resolve()
+            if wh_path.is_dir():
+                wheels_dst = staging / "wheels"
+                wheels_dst.mkdir(parents=True, exist_ok=True)
+                for whl in sorted(wh_path.glob("*.whl")):
+                    shutil.copy2(whl, wheels_dst / whl.name)
+
+        if out_path.exists():
+            out_path.unlink()
+
+        with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for dirpath, _, filenames in os.walk(staging):
+                for fname in sorted(filenames):
+                    f_full = Path(dirpath) / fname
+                    rel = f_full.relative_to(staging)
+                    zf.write(f_full, rel.as_posix())
+
+        return _compute_sha256(out_path), out_path.stat().st_size
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def package_app(
     repo_root: Path | str = ".",
     out_dir: Path | str = "dist",
     channel: str = "stable",
     publish_dir: Path | str | None = None,
     archive_format: str = "zip",
     wheelhouse_dir: Path | str | None = None,
+    *,
+    is_black_self: bool = False,
 ) -> dict[str, Any]:
-    """Package BLACK into a canonical .apkg distribution archive with SHA-256 verification."""
+    """Package any application into a canonical .apkg distribution archive with SHA-256."""
     root = Path(repo_root).resolve()
     out = Path(out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Ensure manifest is valid and synced
-    valid, errors, manifest = validate_manifest(repo_root=root)
+    valid, _errors, manifest = validate_manifest(repo_root=root)
     if not valid:
-        # Auto-sync manifest if missing or invalid
-        _, manifest = sync_manifest(root)
+        if is_black_self or (root / "src" / "black_framework").is_dir():
+            _, manifest = sync_manifest(root)
+        else:
+            _, manifest = scaffold_app_manifest(root, write=True)
 
-    version = manifest.get("version", "1.0.0")
-    app_id = manifest.get("appId", SPROUT_APP_ID)
+    version = str(manifest.get("version", "1.0.0"))
+    app_id = str(
+        manifest.get("appId", SPROUT_APP_ID if is_black_self else _slugify_app_id(root.name))
+    )
 
-    # 2. Check if AuraSprout CLI / runner is available to use native packaging
-    sprout_info = find_aurasprout()
+    sprout_info = find_aurasprout(app_id=app_id)
     if sprout_info["available"] and sprout_info["runner_cmd"]:
         cmd = list(sprout_info["runner_cmd"])
         cmd.extend(
@@ -456,77 +597,72 @@ def package_black(
             except json.JSONDecodeError:
                 pass
         except (subprocess.SubprocessError, OSError):
-            # Fall back to native packaging below
             pass
 
-    # 3. Deterministic native packaging fallback (pure standard library)
-    staging = Path(tempfile.mkdtemp(prefix=f"black_sprout_pkg_{app_id}_"))
-    try:
-        src_dst = staging / "src"
-        src_dst.mkdir(parents=True, exist_ok=True)
-        _copy_clean_tree(root, src_dst)
+    apkg_name = f"{app_id}-{version}.apkg"
+    apkg_path = out / apkg_name
+    sha256_hex, size_bytes = _build_deterministic_archive(
+        root, manifest, apkg_path, wheelhouse_dir=wheelhouse_dir
+    )
 
-        # Emit canonical app.manifest.json at archive root
-        manifest_file = staging / SPROUT_MANIFEST_NAME
-        manifest_file.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    published_path: str | None = None
+    if publish_dir:
+        pub = Path(publish_dir).resolve()
+        pub_apps = pub / "apps" / app_id
+        pub_apps.mkdir(parents=True, exist_ok=True)
+        target_pkg = pub_apps / apkg_name
+        shutil.copy2(apkg_path, target_pkg)
+        published_path = str(target_pkg)
 
-        # Copy wheels if provided
-        wheels_dst = staging / "wheels"
-        if wheelhouse_dir:
-            wh_path = Path(wheelhouse_dir).resolve()
-            if wh_path.is_dir():
-                wheels_dst.mkdir(parents=True, exist_ok=True)
-                for whl in wh_path.glob("*.whl"):
-                    shutil.copy2(whl, wheels_dst / whl.name)
-
-        apkg_name = f"{app_id}-{version}.apkg"
-        apkg_path = out / apkg_name
-        if apkg_path.exists():
-            apkg_path.unlink()
-
-        with zipfile.ZipFile(apkg_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for dirpath, _, filenames in os.walk(staging):
-                for fname in sorted(filenames):
-                    f_full = Path(dirpath) / fname
-                    rel = f_full.relative_to(staging)
-                    zf.write(f_full, rel.as_posix())
-
-        sha256_hex = _compute_sha256(apkg_path)
-        size_bytes = apkg_path.stat().st_size
-
-        # If publish_dir requested, copy package and update catalog
-        published_path: str | None = None
-        if publish_dir:
-            pub = Path(publish_dir).resolve()
-            pub_apps = pub / "apps" / app_id
-            pub_apps.mkdir(parents=True, exist_ok=True)
-            target_pkg = pub_apps / apkg_name
-            shutil.copy2(apkg_path, target_pkg)
-            published_path = str(target_pkg)
-
-        return {
-            "appId": app_id,
-            "version": version,
-            "packagePath": str(apkg_path),
-            "sha256": sha256_hex,
-            "sizeBytes": size_bytes,
-            "publishedTo": published_path,
-            "method": "native_deterministic",
-        }
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    return {
+        "appId": app_id,
+        "version": version,
+        "packagePath": str(apkg_path),
+        "sha256": sha256_hex,
+        "sizeBytes": size_bytes,
+        "publishedTo": published_path,
+        "method": "native_deterministic",
+    }
 
 
-def install_black(
+def package_black(
+    repo_root: Path | str = ".",
+    out_dir: Path | str = "dist",
+    channel: str = "stable",
+    publish_dir: Path | str | None = None,
+    archive_format: str = "zip",
+    wheelhouse_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Package BLACK into a canonical .apkg distribution archive with SHA-256 verification."""
+    return package_app(
+        repo_root=repo_root,
+        out_dir=out_dir,
+        channel=channel,
+        publish_dir=publish_dir,
+        archive_format=archive_format,
+        wheelhouse_dir=wheelhouse_dir,
+        is_black_self=True,
+    )
+
+
+def install_app(
     repo_root: Path | str = ".",
     editable: bool = True,
     create_shortcut: bool = True,
     port: int = 8765,
     mvenv: str | None = None,
 ) -> dict[str, Any]:
-    """Deploy/install BLACK into local AuraSprout user-space."""
+    """Deploy/install an application into local AuraSprout user-space."""
     root = Path(repo_root).resolve()
-    sprout_info = find_aurasprout()
+    valid, _errors, manifest = validate_manifest(repo_root=root)
+    if not valid and not (root / SPROUT_MANIFEST_NAME).is_file():
+        if (root / "src" / "black_framework").is_dir():
+            _, manifest = sync_manifest(root)
+        else:
+            _, manifest = scaffold_app_manifest(root, port=port, managed_venv=mvenv, write=True)
+
+    app_id = str(manifest.get("appId") or _slugify_app_id(root.name))
+    sprout_info = find_aurasprout(app_id=app_id)
 
     if not sprout_info["available"]:
         return {
@@ -553,27 +689,384 @@ def install_black(
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
         try:
             data = json.loads(res.stdout.strip())
-            return {"success": True, "details": data}
+            return {"success": True, "appId": app_id, "details": data}
         except json.JSONDecodeError:
-            return {"success": True, "output": res.stdout.strip()}
+            return {"success": True, "appId": app_id, "output": res.stdout.strip()}
     except subprocess.CalledProcessError as exc:
         return {
             "success": False,
+            "appId": app_id,
             "error": exc.stderr.strip() or exc.stdout.strip() or str(exc),
             "returncode": exc.returncode,
         }
     except OSError as exc:
-        return {"success": False, "error": f"Failed to execute AuraSprout installer: {exc}"}
+        return {
+            "success": False,
+            "appId": app_id,
+            "error": f"Failed to execute AuraSprout installer: {exc}",
+        }
+
+
+def install_black(
+    repo_root: Path | str = ".",
+    editable: bool = True,
+    create_shortcut: bool = True,
+    port: int = 8765,
+    mvenv: str | None = None,
+) -> dict[str, Any]:
+    """Deploy/install BLACK into local AuraSprout user-space."""
+    return install_app(
+        repo_root=repo_root,
+        editable=editable,
+        create_shortcut=create_shortcut,
+        port=port,
+        mvenv=mvenv,
+    )
+
+
+def _resolve_auragrid_url(grid_url: str | None = None) -> str:
+    raw = grid_url or os.environ.get("AURAGRID_NODE_URL") or "http://node-local:7077"
+    return raw.strip().rstrip("/")
+
+
+def deploy_to_auragrid(
+    repo_root: Path | str = ".",
+    *,
+    grid_url: str | None = None,
+    package_path: Path | str | None = None,
+    reconcile: bool = True,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Package (.agp) and upload/deploy an application to a local or remote AuraGrid node."""
+    root = Path(repo_root).resolve()
+    target_url = _resolve_auragrid_url(grid_url)
+
+    valid, errors, manifest = validate_manifest(repo_root=root)
+    if not valid:
+        if (root / "src" / "black_framework").is_dir():
+            _, manifest = sync_manifest(root)
+        elif not (root / SPROUT_MANIFEST_NAME).is_file():
+            _, manifest = scaffold_app_manifest(root, write=True)
+        else:
+            return {
+                "success": False,
+                "target": "auragrid",
+                "gridUrl": target_url,
+                "error": f"Invalid manifest: {'; '.join(errors)}",
+            }
+
+    app_id = str(manifest.get("appId") or _slugify_app_id(root.name))
+    version = str(manifest.get("version") or "1.0.0")
+
+    temp_dir: Path | None = None
+    try:
+        if package_path:
+            pkg = Path(package_path).resolve()
+            if not pkg.is_file():
+                return {
+                    "success": False,
+                    "target": "auragrid",
+                    "gridUrl": target_url,
+                    "appId": app_id,
+                    "error": f"Package file not found: {pkg}",
+                }
+            sha256_hex = _compute_sha256(pkg)
+        else:
+            temp_dir = Path(tempfile.mkdtemp(prefix=f"black_agp_{app_id}_"))
+            pkg = temp_dir / f"{app_id}-{version}.agp"
+            sha256_hex, _ = _build_deterministic_archive(root, manifest, pkg)
+
+        payload = pkg.read_bytes()
+        req = urllib.request.Request(
+            f"{target_url}/api/catalog/upload",
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Deploy-Immediately": "true" if reconcile else "false",
+                "X-Filename": pkg.name,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            raw_body = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed_resp: Any = json.loads(raw_body) if raw_body else {}
+            except json.JSONDecodeError:
+                parsed_resp = raw_body
+            return {
+                "success": status in (200, 201, 202),
+                "target": "auragrid",
+                "gridUrl": target_url,
+                "appId": app_id,
+                "version": version,
+                "sha256": sha256_hex,
+                "httpStatus": status,
+                "reconcile": reconcile,
+                "response": parsed_resp,
+            }
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        return {
+            "success": False,
+            "target": "auragrid",
+            "gridUrl": target_url,
+            "appId": app_id,
+            "httpStatus": exc.code,
+            "error": err_body or str(exc),
+        }
+    except (urllib.error.URLError, OSError) as exc:
+        return {
+            "success": False,
+            "target": "auragrid",
+            "gridUrl": target_url,
+            "appId": app_id,
+            "error": f"Could not reach AuraGrid node at {target_url}: {exc}",
+        }
+    finally:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _push_http_stdlib(
+    server_url: str,
+    apkg_path: Path,
+    *,
+    token: str | None = None,
+    channel: str = "stable",
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Push an .apkg to an AuraSprout HTTP catalog server using pure Python stdlib."""
+    parsed = urllib.parse.urlsplit(server_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid catalog server URL: {server_url!r}")
+    base_url = f"{parsed.scheme}://{parsed.netloc}"
+
+    resolved_token = (
+        token or parsed.fragment or os.environ.get("AURASPROUT_UI_TOKEN") or ""
+    ).strip()
+    if not resolved_token:
+        raise ValueError(
+            "Bootstrap token required to push to remote AuraSprout catalog "
+            "(pass --token, include #<token> in URL, or set AURASPROUT_UI_TOKEN)"
+        )
+
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+    auth_req = urllib.request.Request(
+        f"{base_url}/api/v1/auth/session",
+        data=json.dumps({"token": resolved_token}).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with opener.open(auth_req, timeout=timeout) as auth_resp:
+        auth_data = json.loads(auth_resp.read().decode("utf-8"))
+        csrf_token = str(auth_data.get("csrfToken") or "")
+
+    qs = urllib.parse.urlencode({"channel": channel, "filename": apkg_path.name})
+    pub_req = urllib.request.Request(
+        f"{base_url}/api/v1/catalog/publish?{qs}",
+        data=apkg_path.read_bytes(),
+        method="POST",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-CSRF-Token": csrf_token,
+            "X-Filename": apkg_path.name,
+        },
+    )
+    with opener.open(pub_req, timeout=timeout) as pub_resp:
+        result = json.loads(pub_resp.read().decode("utf-8"))
+        if isinstance(result, dict):
+            result.setdefault("catalogUrl", f"{base_url}/catalog")
+        return result
+
+
+def push_to_catalog(
+    repo_root: Path | str = ".",
+    *,
+    catalog_url: str | None = None,
+    catalog_dir: Path | str | None = None,
+    token: str | None = None,
+    token_file: Path | str | None = None,
+    channel: str = "stable",
+    out_dir: Path | str = "dist",
+    git_remote: str | None = None,
+    git_branch: str | None = None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    """Push/publish an application package to a remote HTTP, Git, or directory catalog."""
+    root = Path(repo_root).resolve()
+    pkg_info = package_app(
+        repo_root=root, out_dir=out_dir, channel=channel, publish_dir=catalog_dir
+    )
+    apkg_path = Path(pkg_info["packagePath"])
+    app_id = str(pkg_info.get("appId") or _slugify_app_id(root.name))
+    sprout_info = find_aurasprout(app_id=app_id)
+
+    if catalog_url:
+        resolved_token = token
+        if not resolved_token and token_file:
+            tf = Path(token_file).resolve()
+            if tf.is_file():
+                raw = tf.read_text(encoding="utf-8").strip()
+                if raw.startswith("{"):
+                    try:
+                        parsed_tok = json.loads(raw)
+                        raw = str(parsed_tok.get("token") or raw)
+                    except json.JSONDecodeError:
+                        pass
+                resolved_token = raw.strip()
+
+        if sprout_info["available"] and sprout_info["runner_cmd"]:
+            cmd = list(sprout_info["runner_cmd"]) + [
+                "catalog",
+                "push",
+                str(apkg_path),
+                "--server",
+                catalog_url,
+                "--channel",
+                channel,
+                "--json",
+            ]
+            if resolved_token:
+                cmd.extend(["--token", resolved_token])
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                data = json.loads(res.stdout.strip())
+                return {
+                    "success": True,
+                    "target": "remote_http_catalog",
+                    "method": "aurasprout_runner",
+                    "package": pkg_info,
+                    "response": data,
+                }
+            except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as exc:
+                # Fall through to pure-stdlib HTTP push only if subprocess failed to launch
+                if isinstance(exc, subprocess.CalledProcessError):
+                    return {
+                        "success": False,
+                        "target": "remote_http_catalog",
+                        "error": exc.stderr.strip() or exc.stdout.strip() or str(exc),
+                        "package": pkg_info,
+                    }
+
+        try:
+            data = _push_http_stdlib(catalog_url, apkg_path, token=resolved_token, channel=channel)
+            return {
+                "success": True,
+                "target": "remote_http_catalog",
+                "method": "native_http",
+                "package": pkg_info,
+                "response": data,
+            }
+        except (urllib.error.URLError, ValueError, OSError, json.JSONDecodeError) as exc:
+            return {
+                "success": False,
+                "target": "remote_http_catalog",
+                "error": str(exc),
+                "package": pkg_info,
+            }
+
+    if catalog_dir and git_remote:
+        if sprout_info["available"] and sprout_info["runner_cmd"]:
+            cmd = list(sprout_info["runner_cmd"]) + [
+                "catalog",
+                "git-push",
+                "--catalog-dir",
+                str(Path(catalog_dir).resolve()),
+                "--remote",
+                git_remote,
+                "--json",
+            ]
+            if git_branch:
+                cmd.extend(["--branch", git_branch])
+            if message:
+                cmd.extend(["--message", message])
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                return {
+                    "success": True,
+                    "target": "git_catalog",
+                    "package": pkg_info,
+                    "response": json.loads(res.stdout.strip()),
+                }
+            except (subprocess.SubprocessError, OSError, json.JSONDecodeError) as exc:
+                return {"success": False, "target": "git_catalog", "error": str(exc)}
+
+    return {
+        "success": True,
+        "target": "local_catalog" if catalog_dir else "package_only",
+        "package": pkg_info,
+    }
+
+
+def _probe_auragrid_node(grid_url: str, timeout: float = 1.5) -> dict[str, Any]:
+    """Quick non-blocking probe of an AuraGrid node's /api/status endpoint."""
+    try:
+        req = urllib.request.Request(f"{grid_url}/api/status", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return {"reachable": True, "url": grid_url, "status": data}
+    except (urllib.error.URLError, ValueError, OSError, json.JSONDecodeError) as exc:
+        return {"reachable": False, "url": grid_url, "error": str(exc)}
+
+
+def get_deploy_targets(
+    repo_root: Path | str = ".",
+    grid_url: str | None = None,
+) -> dict[str, Any]:
+    """Inspect local runtimes (AuraSprout, AuraGrid) and configured catalog sources."""
+    root = Path(repo_root).resolve()
+    valid, errors, manifest = validate_manifest(repo_root=root)
+    app_id = str(manifest.get("appId") or _slugify_app_id(root.name))
+    sprout_info = find_aurasprout(app_id=app_id)
+    resolved_grid = _resolve_auragrid_url(grid_url)
+
+    catalog_sources: list[dict[str, Any]] = []
+    u_root = Path(sprout_info["user_root"])
+    sources_file = u_root / "catalog_sources.json"
+    if sources_file.is_file():
+        try:
+            raw_sources = json.loads(sources_file.read_text(encoding="utf-8"))
+            if isinstance(raw_sources, dict) and isinstance(raw_sources.get("sources"), list):
+                catalog_sources = raw_sources["sources"]
+            elif isinstance(raw_sources, list):
+                catalog_sources = raw_sources
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    return {
+        "repoRoot": str(root),
+        "appId": app_id,
+        "manifestExists": (root / SPROUT_MANIFEST_NAME).is_file(),
+        "manifestValid": valid,
+        "manifestErrors": errors,
+        "manifestVersion": manifest.get("version"),
+        "localAuraSprout": {
+            "available": sprout_info["available"],
+            "runnerType": sprout_info["runner_type"],
+            "installed": sprout_info["installed"],
+            "activeVersion": sprout_info["active_version"],
+            "userRoot": sprout_info["user_root"],
+        },
+        "localAuraGrid": _probe_auragrid_node(resolved_grid),
+        "catalogSources": catalog_sources,
+    }
 
 
 def get_deployment_status(repo_root: Path | str = ".") -> dict[str, Any]:
-    """Inspect current AuraSprout deployment status for BLACK."""
+    """Inspect current AuraSprout deployment status for a repository."""
     root = Path(repo_root).resolve()
-    sprout_info = find_aurasprout()
     valid, errors, manifest = validate_manifest(repo_root=root)
+    is_black_self = (root / "src" / "black_framework").is_dir() or not manifest.get("appId")
+    app_id = str(
+        manifest.get("appId") or (SPROUT_APP_ID if is_black_self else _slugify_app_id(root.name))
+    )
+    sprout_info = find_aurasprout(app_id=app_id)
 
     return {
-        "appId": SPROUT_APP_ID,
+        "appId": app_id,
         "manifestValid": valid,
         "manifestErrors": errors,
         "manifestVersion": manifest.get("version"),

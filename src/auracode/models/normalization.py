@@ -28,6 +28,7 @@ _KNOWN_OPTION_KEYS = {
     "require_citations",
     "max_seconds",
     "prefer_fast",
+    "deterministic_first",
 }
 
 
@@ -51,6 +52,7 @@ def normalize_options_to_policy(
     sov = base.sovereignty
     ret = base.retrieval
     lat = base.latency
+    det_first = base.deterministic_first
 
     for key, value in options.items():
         if key == "execution_mode":
@@ -109,6 +111,8 @@ def normalize_options_to_policy(
                 ignored.append(key)
         elif key == "prefer_fast":
             lat = LatencyBudget(max_seconds=lat.max_seconds, prefer_fast=bool(value))
+        elif key == "deterministic_first":
+            det_first = bool(value)
         elif key not in _KNOWN_OPTION_KEYS:
             ignored.append(key)
 
@@ -121,5 +125,6 @@ def normalize_options_to_policy(
         sovereignty=sov,
         retrieval=ret,
         latency=lat,
+        deterministic_first=det_first,
     )
     return policy, ignored

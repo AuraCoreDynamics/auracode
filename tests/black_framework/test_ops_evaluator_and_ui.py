@@ -533,5 +533,57 @@ def test_unified_workbench_html_openapi_and_ops_endpoints(tmp_path: Path) -> Non
             attach_data = json.loads(resp.read().decode("utf-8"))
         assert attach_data["status"] == "ATTACHED"
         assert attach_data["epic_id"] == created_epic_id
+
+        # 8. POST /api/wizard/create (Outcome-driven intake)
+        wiz_app_dir = tmp_path / "wiz_app"
+        wiz_req = urllib.request.Request(
+            f"{base_url}/api/wizard/create",
+            data=json.dumps(
+                {
+                    "app_name": "Daily Notes",
+                    "outcome": "Keep offline searchable notes on my computer.",
+                    "interface": "web",
+                    "audience": "personal",
+                    "privacy": "offline",
+                    "packaging": "auragrid",
+                    "target_dir": str(wiz_app_dir),
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(wiz_req, timeout=10) as resp:
+            wiz_data = json.loads(resp.read().decode("utf-8"))
+        assert wiz_data["status"] == "CREATED"
+        assert wiz_data["project_slug"] == "daily-notes"
+        assert (wiz_app_dir / "app.manifest.json").is_file()
+
+        # 9. GET /api/deploy/targets & POST /api/deploy/execute (package)
+        q_wiz = urllib.parse.quote(str(wiz_app_dir))
+        with urllib.request.urlopen(
+            f"{base_url}/api/deploy/targets?repo={q_wiz}&grid_url=http://127.0.0.1:9",
+            timeout=10,
+        ) as resp:
+            targets_data = json.loads(resp.read().decode("utf-8"))
+        assert targets_data["appId"] == "daily-notes"
+        assert targets_data["manifestValid"] is True
+
+        dep_req = urllib.request.Request(
+            f"{base_url}/api/deploy/execute",
+            data=json.dumps(
+                {
+                    "target": "package",
+                    "repo_root": str(wiz_app_dir),
+                    "out_dir": str(tmp_path / "wiz_dist"),
+                    "channel": "stable",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(dep_req, timeout=10) as resp:
+            dep_data = json.loads(resp.read().decode("utf-8"))
+        assert dep_data["success"] is True
+        assert dep_data["appId"] == "daily-notes"
     finally:
         server.shutdown()

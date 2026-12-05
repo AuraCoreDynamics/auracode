@@ -41,6 +41,13 @@ ACTIONABLE_INTENTS = {
 }
 
 
+_CODE_INTENTS = ACTIONABLE_INTENTS | {
+    RequestIntent.COMPLETE_CODE,
+    RequestIntent.GENERATE_TESTS,
+    RequestIntent.REMEDIATE,
+}
+
+
 class EmbeddedRouterBackend(BaseRouterBackend):
     """Wraps AuraRouter's ``ComputeFabric`` as an AuraCode routing backend.
 
@@ -94,8 +101,22 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         if caller_options and "_execution_policy" in caller_options:
             opts["execution_policy"] = caller_options["_execution_policy"]
 
+        # Deterministic-first bias: repeatable temperature/seed & code preference
+        # unless explicitly disabled or overridden by caller_options.
+        det_enabled = True
+        policy_cfg = (caller_options or {}).get("_execution_policy")
+        if isinstance(policy_cfg, dict) and "deterministic_first" in policy_cfg:
+            det_enabled = bool(policy_cfg["deterministic_first"])
+
         if caller_options:
             opts.update(caller_options)
+
+        if det_enabled and opts.get("deterministic_first", True):
+            opts.setdefault("deterministic_first", True)
+            opts.setdefault("deterministic", True)
+            opts.setdefault("temperature", 0.0)
+            if intent in _CODE_INTENTS:
+                opts.setdefault("prefer_deterministic_code", True)
         return opts
 
     def _check_capability_support(
@@ -286,7 +307,10 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         route_result = RouteResult(
             content=result_text,
             model_used=model_used,
-            metadata={"analyzer_used": self._get_active_analyzer_id()},
+            metadata={
+                "analyzer_used": self._get_active_analyzer_id(),
+                "deterministic_first": bool(route_options.get("deterministic_first", True)),
+            },
             degradations=degradations,
             routing_context=routing_context,
         )
