@@ -220,11 +220,29 @@ def _discover_innate_aurasprout(
     }
 
 
+def _import_aurasprout_harness():
+    """Return aurasprout.installer.harness if installed and provides sync_registered_skills."""
+    try:
+        from aurasprout.installer import harness as sprout_harness
+
+        if callable(getattr(sprout_harness, "sync_registered_skills", None)):
+            return sprout_harness
+    except ImportError:
+        return None
+    return None
+
+
 def discover_app_skills(
     user_root: Path | None = None,
     app_ids: list[str] | None = None,
 ) -> tuple[Path, list[dict[str, Any]]]:
     """Read AuraSprout installed_apps.json and innate AuraSprout skills per app."""
+    sprout_harness = _import_aurasprout_harness()
+    if sprout_harness is not None and callable(
+        getattr(sprout_harness, "discover_app_skills", None)
+    ):
+        return sprout_harness.discover_app_skills(user_root=user_root, app_ids=app_ids)
+
     root = Path(user_root).resolve() if user_root else default_aurasprout_user_root()
     apps_file = root / "installed_apps.json"
     apps_map: dict[str, Any] = {}
@@ -292,6 +310,16 @@ def discover_harness_skill_roots(
     target: str = "all",
 ) -> list[dict[str, str]]:
     """Discover workspace and/or user-home IDE/agentic harness skill directories."""
+    sprout_harness = _import_aurasprout_harness()
+    if sprout_harness is not None and callable(
+        getattr(sprout_harness, "discover_harness_skill_roots", None)
+    ):
+        return sprout_harness.discover_harness_skill_roots(
+            workspace_root=workspace_root,
+            home_dir=home_dir,
+            target=target,
+        )
+
     roots: list[dict[str, str]] = []
     seen: set[Path] = set()
 
@@ -339,6 +367,18 @@ def sync_registered_skills(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Sync AuraSprout-registered app skills into discovered harness skill roots."""
+    sprout_harness = _import_aurasprout_harness()
+    if sprout_harness is not None:
+        return sprout_harness.sync_registered_skills(
+            user_root=user_root,
+            workspace_root=workspace_root,
+            home_dir=home_dir,
+            app_ids=app_ids,
+            target=target,
+            mode=mode,
+            dry_run=dry_run,
+        )
+
     apps_file, apps = discover_app_skills(user_root=user_root, app_ids=app_ids)
     ws = Path(workspace_root).resolve() if workspace_root else Path.cwd().resolve()
     harness_roots = discover_harness_skill_roots(
