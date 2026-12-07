@@ -367,3 +367,136 @@ def test_cli_init_status_resume_and_discover_smoke(tmp_path: Path, capsys) -> No
     assert rc3 == 0
     out_disc = json.loads(capsys.readouterr().out)
     assert out_disc["configured"] is False
+
+
+def test_lock_verification_allows_write_masked_tests_for_test_hardener(tmp_path: Path) -> None:
+    """Verify Rule 12/17 lock allows adding/updating tests matching allowed_write_globs while guarding others."""
+    import subprocess
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
+    )
+    (repo / "tests").mkdir()
+    locked = repo / "tests" / "test_existing.py"
+    locked.write_text("def test_one():\n    assert 1 == 1\n", encoding="utf-8")
+
+    subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test"], cwd=repo, capture_output=True, check=True
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, capture_output=True, check=True)
+
+    lock_file = tmp_path / "lock.sha256.json"
+    code, _, _ = run_preflight(repo, lock_tests_out=lock_file)
+    assert code == 0
+
+    new_test = repo / "tests" / "test_new.py"
+    new_test.write_text("def test_two():\n    assert 2 == 2\n", encoding="utf-8")
+
+    # Permitted by allowed_write_globs -> passes lock & conservation
+    code_ok, issues_ok, _ = run_preflight(
+        repo,
+        remediation_mode=False,
+        verify_lock_in=lock_file,
+        allowed_write_globs=["tests/test_new.py"],
+    )
+    assert code_ok == 0, f"Expected permitted test addition to pass, got: {issues_ok}"
+
+    # Modifying an unpermitted locked test still fails with TEST_TAMPERING
+    locked.write_text("def test_one():\n    assert 1 == 2\n", encoding="utf-8")
+    code_bad, issues_bad, _ = run_preflight(
+        repo,
+        remediation_mode=False,
+        verify_lock_in=lock_file,
+        allowed_write_globs=["tests/test_new.py"],
+    )
+    assert code_bad == 1
+    assert any("[TEST_TAMPERING]" in i and "test_existing.py" in i for i in issues_bad)
+
+    # Deleting a locked test outside allowed_write_globs fails closed with TEST_TAMPERING
+    locked.unlink()
+    code_del_bad, issues_del_bad, _ = run_preflight(
+        repo,
+        remediation_mode=False,
+        verify_lock_in=lock_file,
+        allowed_write_globs=["tests/test_new.py"],
+    )
+    assert code_del_bad == 1
+    assert any("[TEST_TAMPERING]" in i and "test_existing.py" in i for i in issues_del_bad)
+
+
+def test_worktree_and_recon_enforce_clean_and_up_to_date_with_origin(tmp_path: Path) -> None:
+    """Verify create_wave_worktree and _git_info detect dirty state and behind-origin commits."""
+    import subprocess
+
+    import pytest
+
+    from black_framework.recon import _git_info
+    from black_framework.store import BlackStore
+    from black_framework.worktrees import create_wave_worktree
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", str(origin)], capture_output=True, check=True)
+
+    upstream_work = tmp_path / "upstream"
+    subprocess.run(
+        ["git", "clone", str(origin), str(upstream_work)], capture_output=True, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "t@example.com"],
+        cwd=upstream_work,
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "T"], cwd=upstream_work, capture_output=True, check=True
+    )
+    (upstream_work / "src").mkdir()
+    (upstream_work / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=upstream_work, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "c1"], cwd=upstream_work, capture_output=True, check=True
+    )
+    subprocess.run(
+        ["git", "push", "-u", "origin", "HEAD"], cwd=upstream_work, capture_output=True, check=True
+    )
+
+    local = tmp_path / "local"
+    subprocess.run(["git", "clone", str(origin), str(local)], capture_output=True, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "t@example.com"], cwd=local, capture_output=True, check=True
+    )
+    subprocess.run(["git", "config", "user.name", "T"], cwd=local, capture_output=True, check=True)
+
+    # Push a newer commit from upstream so local is behind origin
+    (upstream_work / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=upstream_work, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "c2"], cwd=upstream_work, capture_output=True, check=True
+    )
+    subprocess.run(["git", "push"], cwd=upstream_work, capture_output=True, check=True)
+
+    info = _git_info(local, fetch_remote=True)
+    assert info["behind_origin"] is True
+    assert info["behind_count"] == 1
+    assert info["clean_and_synced"] is False
+
+    bhome = tmp_path / "bhome"
+    store = BlackStore(bhome)
+    store.init_effort("p", "Git check", effort_id="eff-git-check")
+
+    with pytest.raises(RuntimeError, match="behind"):
+        create_wave_worktree(local, "eff-git-check", "TG-1", black_home=bhome)
+
+    # Explicit architect approval (allow_behind=True) permits proceeding
+    res = create_wave_worktree(local, "eff-git-check", "TG-1", black_home=bhome, allow_behind=True)
+    assert res["tg_id"] == "TG-1"

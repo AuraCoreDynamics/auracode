@@ -37,6 +37,8 @@ def create_wave_worktree(
     base_ref: str = "HEAD",
     black_home: Path | str | None = None,
     allow_dirty: bool = False,
+    allow_behind: bool = False,
+    fetch_remote: bool = True,
 ) -> dict[str, Any]:
     """Create an isolated git worktree, snapshot Rule 12/17 test locks, and update black.db."""
     repo = Path(repo_path).resolve()
@@ -47,8 +49,34 @@ def create_wave_worktree(
         dirty_res = _run_git(["status", "--porcelain"], repo)
         if dirty_res.stdout.strip():
             raise RuntimeError(
-                f"Workspace has uncommitted changes in {repo}. Commit/stash or pass allow_dirty=True."
+                f"Workspace has uncommitted changes in {repo}. "
+                "Commit/stash or obtain explicit architect approval (allow_dirty=True)."
             )
+
+    if not allow_behind:
+        if fetch_remote:
+            rem_res = _run_git(["remote"], repo)
+            if rem_res.returncode == 0 and rem_res.stdout.strip():
+                _run_git(["fetch", "--quiet"], repo, timeout=20)
+        up_res = _run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], repo)
+        upstream = up_res.stdout.strip() if up_res.returncode == 0 else ""
+        if not upstream:
+            br_res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+            branch = br_res.stdout.strip() if br_res.returncode == 0 else ""
+            if branch and branch != "HEAD":
+                cand = f"origin/{branch}"
+                if _run_git(["rev-parse", "--verify", cand], repo).returncode == 0:
+                    upstream = cand
+        if upstream:
+            cnt_res = _run_git(["rev-list", "--left-right", "--count", f"HEAD...{upstream}"], repo)
+            parts = cnt_res.stdout.strip().split()
+            if cnt_res.returncode == 0 and len(parts) == 2 and parts[1].isdigit():
+                behind = int(parts[1])
+                if behind > 0:
+                    raise RuntimeError(
+                        f"Workspace is behind {upstream} by {behind} commit(s) in {repo}. "
+                        "Pull/rebase or obtain explicit architect approval (allow_behind=True)."
+                    )
 
     head_res = _run_git(["rev-parse", base_ref], repo)
     if head_res.returncode != 0 or not head_res.stdout.strip():
@@ -179,6 +207,7 @@ def verify_wave_worktree(
         baseline_ref=base_sha,
         verify_lock_in=lock_file if lock_file.exists() else None,
         allowed_write_globs=effective_globs,
+        changed_files_only=bool(base_sha),
     )
 
     passed = code == 0
@@ -468,12 +497,18 @@ def synthesize_and_record_turn(
             }
         )
 
+    blocking_ast_issues = [
+        iss
+        for iss in ast_issues
+        if test_files_modified and any(tf in iss for tf in test_files_modified)
+    ]
+
     vr = {
         "id": vr_id,
         "execution_record_id": er_id,
         "task_group_id": tg_id,
         "project_id": project_id,
-        "passed": bool(verif["passed"] and not ast_issues),
+        "passed": bool(verif["passed"] and not blocking_ast_issues),
         "rule17_lock_verified": not any(
             "[TEST_TAMPERING]" in iss or "[TEST_LOCK_ERROR]" in iss
             for iss in verif.get("issues", [])

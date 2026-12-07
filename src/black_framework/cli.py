@@ -325,6 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     p_wt.add_argument("--tg", required=True)
     p_wt.add_argument("--base-ref", default="HEAD")
     p_wt.add_argument("--allow-dirty", action="store_true")
+    p_wt.add_argument("--allow-behind", action="store_true")
+    p_wt.add_argument("--no-fetch", action="store_true")
     p_wt.add_argument("--allowed-write-globs", default="")
     p_wt.add_argument("--no-cleanup", action="store_true")
     p_wt.add_argument("--json", action="store_true", dest="as_json")
@@ -1614,6 +1616,8 @@ def main(argv: list[str] | None = None) -> int:
                 base_ref=args.base_ref,
                 black_home=args.black_home,
                 allow_dirty=args.allow_dirty,
+                allow_behind=args.allow_behind,
+                fetch_remote=not args.no_fetch,
             )
             rc = 0
         elif args.action == "verify":

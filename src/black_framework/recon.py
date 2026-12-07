@@ -14,18 +14,29 @@ from black_framework.redteam_harness import TRANSPORT_MOCK_TOKENS
 from black_framework.store import BlackStore, _atomic_write_text
 
 
-def _git_info(repo: Path) -> dict[str, Any]:
+def _git_info(repo: Path, *, fetch_remote: bool = True) -> dict[str, Any]:
     if not (repo / ".git").exists():
-        return {"is_git": False, "branch": None, "head_sha": None, "dirty": False, "dirty_count": 0}
+        return {
+            "is_git": False,
+            "branch": None,
+            "head_sha": None,
+            "dirty": False,
+            "dirty_count": 0,
+            "upstream": None,
+            "ahead_count": 0,
+            "behind_count": 0,
+            "behind_origin": False,
+            "clean_and_synced": True,
+        }
 
-    def _run(args: list[str]) -> str:
+    def _run(args: list[str], timeout: int = 15) -> str:
         try:
             res = subprocess.run(
                 args,
                 cwd=str(repo),
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=timeout,
                 check=False,
             )
             return res.stdout.strip() if res.returncode == 0 else ""
@@ -36,12 +47,37 @@ def _git_info(repo: Path) -> dict[str, Any]:
     head_sha = _run(["git", "rev-parse", "HEAD"]) or None
     status_out = _run(["git", "status", "--porcelain"])
     dirty_lines = [ln for ln in status_out.splitlines() if ln.strip()]
+
+    if fetch_remote and _run(["git", "remote"]):
+        _run(["git", "fetch", "--quiet"], timeout=20)
+
+    upstream = _run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) or None
+    if not upstream and branch and branch != "HEAD":
+        cand = f"origin/{branch}"
+        if _run(["git", "rev-parse", "--verify", cand]):
+            upstream = cand
+
+    ahead_count = 0
+    behind_count = 0
+    if upstream:
+        counts = _run(["git", "rev-list", "--left-right", "--count", f"HEAD...{upstream}"])
+        parts = counts.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            ahead_count = int(parts[0])
+            behind_count = int(parts[1])
+
+    dirty = bool(dirty_lines)
     return {
         "is_git": True,
         "branch": branch,
         "head_sha": head_sha,
-        "dirty": bool(dirty_lines),
+        "dirty": dirty,
         "dirty_count": len(dirty_lines),
+        "upstream": upstream,
+        "ahead_count": ahead_count,
+        "behind_count": behind_count,
+        "behind_origin": behind_count > 0,
+        "clean_and_synced": (not dirty) and (behind_count == 0),
     }
 
 
