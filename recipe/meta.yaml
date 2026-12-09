@@ -1,0 +1,53 @@
+{% set name = "auracode" %}
+{% set version = "1.1.0" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  path: ..
+
+build:
+  number: 0
+  noarch: python
+  script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
+  entry_points:
+    - auracode = auracode.cli:main
+    - black = black_framework.cli:main
+
+requirements:
+  host:
+    - python >=3.12
+    - pip
+    - setuptools >=68.0
+    - wheel
+  run:
+    - python >=3.12
+    - pydantic >=2.0
+    - click >=8.0
+    - structlog
+    - pyyaml >=6.0
+    - rich >=13.0
+    - httpx >=0.25
+
+test:
+  imports:
+    - auracode
+    - black_framework
+  requires:
+    - pip
+  commands:
+    - pip check
+
+about:
+  home: https://github.com/AuraCoreDynamics/auracode
+  license: MIT
+  license_family: MIT
+  license_file: LICENSE
+  summary: Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts.
+  dev_url: https://github.com/AuraCoreDynamics/auracode
+
+extra:
+  recipe-maintainers:
+    - auracoredynamics
