@@ -78,6 +78,10 @@ jobs:
     - name: Run ruff check
       run: ruff check src/ tests/
 
+    - name: Validate app.manifest.json shared auracore MVenv
+      run: |
+        python -c "import json, pathlib; m = json.loads(pathlib.Path('app.manifest.json').read_text()); assert m['distribution']['managedVenvName'] == 'auracore'"
+
     - name: Run ruff format check
       run: ruff format --check src/ tests/
 

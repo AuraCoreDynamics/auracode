@@ -16,8 +16,8 @@
         "scriptPath": "src/black_framework/cli.py",
         "pythonExecutable": "python",
         "arguments": "-m black_framework.cli ui --port 8765",
-        "managedVenv": "sprout-auracode",
-        "managedVenvName": "sprout-auracode"
+        "managedVenv": "auracore",
+        "managedVenvName": "auracore"
       }
     }
   ],
@@ -49,6 +49,11 @@
     ],
     "entrypointCommand": "python -m black_framework.cli ui --port {port}",
     "defaultPort": 8765,
+    "managedVenvName": "auracore",
+    "compatibleMvenvs": [
+      "auracore"
+    ],
+    "mvenvVersion": "1.0.0",
     "createDesktopShortcut": true,
     "createLaunchers": true,
     "tags": [
