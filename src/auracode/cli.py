@@ -8,6 +8,7 @@ import click
 
 from auracode import __version__
 from auracode.ci.cli import ci
+from auracode.curator.cli import curator
 
 
 class _DefaultGroup(click.Group):
@@ -449,6 +450,7 @@ def bundle_inspect(bundle_path: str) -> None:
 
 
 main.add_command(ci)
+main.add_command(curator)
 
 if __name__ == "__main__":
     main()

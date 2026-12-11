@@ -73,6 +73,10 @@ class IssueTrackerProvider(Protocol):
 
     def fetch_issue(self, issue_id: str) -> RemoteIssue: ...
 
+    def list_issues(
+        self, state: str = "open", since: str | None = None, limit: int = 50
+    ) -> list[RemoteIssue]: ...
+
     def create_issue(
         self, title: str, body: str, labels: list[str] | None = None
     ) -> RemoteIssue: ...
@@ -277,6 +281,45 @@ class GitHubProvider:
             provider="github",
         )
 
+    def list_issues(
+        self, state: str = "open", since: str | None = None, limit: int = 50
+    ) -> list[RemoteIssue]:
+        params: dict[str, str] = {
+            "state": state,
+            "per_page": str(max(1, min(int(limit), 100))),
+            "sort": "updated",
+            "direction": "desc",
+        }
+        if since:
+            params["since"] = since
+        qs = urllib.parse.urlencode(params)
+        data = _request_json(
+            f"{self.base_url}/repos/{self.repo}/issues?{qs}",
+            headers=self._headers(),
+        )
+        items = data if isinstance(data, list) else []
+        results: list[RemoteIssue] = []
+        for item in items:
+            if not isinstance(item, dict) or "pull_request" in item:
+                continue
+            labels = [
+                str(lb.get("name", "")) for lb in item.get("labels", []) if isinstance(lb, dict)
+            ]
+            results.append(
+                RemoteIssue(
+                    issue_id=str(item.get("number", "")),
+                    title=str(item.get("title", "")),
+                    description=str(item.get("body") or ""),
+                    url=str(item.get("html_url") or ""),
+                    status=str(item.get("state") or state),
+                    labels=labels,
+                    provider="github",
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
     def create_issue(self, title: str, body: str, labels: list[str] | None = None) -> RemoteIssue:
         payload: dict[str, Any] = {"title": title, "body": body}
         if labels:
@@ -383,6 +426,41 @@ class GitLabProvider:
             labels=[str(x) for x in data.get("labels", [])],
             provider="gitlab",
         )
+
+    def list_issues(
+        self, state: str = "open", since: str | None = None, limit: int = 50
+    ) -> list[RemoteIssue]:
+        gl_state = "opened" if state == "open" else state
+        params: dict[str, str] = {
+            "state": gl_state,
+            "per_page": str(max(1, min(int(limit), 100))),
+            "order_by": "updated_at",
+            "sort": "desc",
+        }
+        if since:
+            params["updated_after"] = since
+        qs = urllib.parse.urlencode(params)
+        data = _request_json(
+            f"{self.base_url}/projects/{self.project_enc}/issues?{qs}",
+            headers=self._headers(),
+        )
+        items = data if isinstance(data, list) else []
+        results: list[RemoteIssue] = []
+        for item in items[:limit]:
+            if not isinstance(item, dict):
+                continue
+            results.append(
+                RemoteIssue(
+                    issue_id=str(item.get("iid", item.get("id", ""))),
+                    title=str(item.get("title", "")),
+                    description=str(item.get("description") or ""),
+                    url=str(item.get("web_url") or ""),
+                    status=str(item.get("state") or gl_state),
+                    labels=[str(x) for x in item.get("labels", [])],
+                    provider="gitlab",
+                )
+            )
+        return results
 
     def create_issue(self, title: str, body: str, labels: list[str] | None = None) -> RemoteIssue:
         payload: dict[str, Any] = {"title": title, "description": body}
@@ -497,6 +575,45 @@ class JiraIssueProvider:
             labels=[str(x) for x in fields.get("labels", [])],
             provider="jira",
         )
+
+    def list_issues(
+        self, state: str = "open", since: str | None = None, limit: int = 50
+    ) -> list[RemoteIssue]:
+        clauses: list[str] = []
+        if self.project_key:
+            clauses.append(f'project = "{self.project_key}"')
+        if state == "open":
+            clauses.append("statusCategory != Done")
+        if since:
+            clauses.append(f'updated >= "{since[:10]}"')
+        jql = " AND ".join(clauses) + " ORDER BY updated DESC" if clauses else "ORDER BY updated DESC"
+        qs = urllib.parse.urlencode({"jql": jql, "maxResults": str(max(1, min(int(limit), 100)))})
+        data = _request_json(
+            f"{self.base_url}/rest/api/3/search?{qs}",
+            headers=self._headers(),
+        )
+        results: list[RemoteIssue] = []
+        for item in data.get("issues", [])[:limit]:
+            if not isinstance(item, dict):
+                continue
+            fields = item.get("fields", {})
+            desc = fields.get("description") or ""
+            if isinstance(desc, dict):
+                desc = json.dumps(desc)
+            st = (fields.get("status") or {}).get("name", "open")
+            key = str(item.get("key", ""))
+            results.append(
+                RemoteIssue(
+                    issue_id=key,
+                    title=str(fields.get("summary", "")),
+                    description=str(desc),
+                    url=f"{self.base_url}/browse/{key}",
+                    status=str(st),
+                    labels=[str(x) for x in fields.get("labels", [])],
+                    provider="jira",
+                )
+            )
+        return results
 
     def create_issue(self, title: str, body: str, labels: list[str] | None = None) -> RemoteIssue:
         if not self.project_key:
@@ -679,6 +796,39 @@ class RedmineIssueProvider:
             labels=[],
             provider="redmine",
         )
+
+    def list_issues(
+        self, state: str = "open", since: str | None = None, limit: int = 50
+    ) -> list[RemoteIssue]:
+        params: dict[str, str] = {
+            "status_id": "open" if state == "open" else "*",
+            "limit": str(max(1, min(int(limit), 100))),
+            "sort": "updated_on:desc",
+        }
+        if self.project_key:
+            params["project_id"] = self.project_key
+        qs = urllib.parse.urlencode(params)
+        data = _request_json(
+            f"{self.base_url}/issues.json?{qs}",
+            headers=self._headers(),
+        )
+        results: list[RemoteIssue] = []
+        for issue in data.get("issues", [])[:limit]:
+            if not isinstance(issue, dict):
+                continue
+            iid = str(issue.get("id", ""))
+            results.append(
+                RemoteIssue(
+                    issue_id=iid,
+                    title=str(issue.get("subject", "")),
+                    description=str(issue.get("description") or ""),
+                    url=f"{self.base_url}/issues/{iid}",
+                    status=str((issue.get("status") or {}).get("name", "open")),
+                    labels=[],
+                    provider="redmine",
+                )
+            )
+        return results
 
     def create_issue(self, title: str, body: str, labels: list[str] | None = None) -> RemoteIssue:
         if not self.project_key:

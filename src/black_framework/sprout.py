@@ -120,7 +120,20 @@ def generate_default_manifest(repo_root: Path | str = ".") -> dict[str, Any]:
                     "managedVenv": "sprout-auracode",
                     "managedVenvName": "sprout-auracode",
                 },
-            }
+            },
+            {
+                "masId": "auracode-issue-curator",
+                "displayName": "AuraCode Issue-Curator & Effort Aggregation MAS",
+                "mode": "CellSingleton",
+                "runtime": "Python",
+                "pythonConfig": {
+                    "scriptPath": "src/auracode/curator/mas.py",
+                    "pythonExecutable": "python",
+                    "arguments": "-m auracode.curator.mas",
+                    "managedVenv": "sprout-auracode",
+                    "managedVenvName": "sprout-auracode",
+                },
+            },
         ],
         "guiEntryPoints": [
             {

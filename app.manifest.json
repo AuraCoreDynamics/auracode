@@ -19,6 +19,19 @@
         "managedVenv": "auracore",
         "managedVenvName": "auracore"
       }
+    },
+    {
+      "masId": "auracode-issue-curator",
+      "displayName": "AuraCode Issue-Curator & Effort Aggregation MAS",
+      "mode": "CellSingleton",
+      "runtime": "Python",
+      "pythonConfig": {
+        "scriptPath": "src/auracode/curator/mas.py",
+        "pythonExecutable": "python",
+        "arguments": "-m auracode.curator.mas",
+        "managedVenv": "auracore",
+        "managedVenvName": "auracore"
+      }
     }
   ],
   "guiEntryPoints": [
