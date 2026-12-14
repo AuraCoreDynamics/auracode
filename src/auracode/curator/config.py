@@ -139,7 +139,13 @@ def ipc_get_json(
             raw = resp.read().decode("utf-8")
             parsed = json.loads(raw) if raw.strip() else {}
             return parsed if isinstance(parsed, dict) else None
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError):
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+    ):
         return None
 
 
@@ -209,4 +215,3 @@ def save_curator_config(storage_root: Path, config: CuratorConfig) -> Path:
     tmp_path.write_text(json.dumps(config.to_dict(), indent=2) + "\n", encoding="utf-8")
     tmp_path.replace(cfg_path)
     return cfg_path
-

@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 
 def _utc_now() -> str:
@@ -162,9 +163,7 @@ class CuratorStore:
 
     def list_apps(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM monitored_apps ORDER BY app_id ASC"
-            ).fetchall()
+            rows = conn.execute("SELECT * FROM monitored_apps ORDER BY app_id ASC").fetchall()
         results: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
@@ -219,7 +218,8 @@ class CuratorStore:
         labels_json = json.dumps(labels or [])
         with self._connect(write=True) as conn:
             existing = conn.execute(
-                "SELECT issue_key, backlog_item_id, effort_id FROM pulled_issues WHERE issue_key = ?",
+                "SELECT issue_key, backlog_item_id, effort_id "
+                "FROM pulled_issues WHERE issue_key = ?",
                 (issue_key,),
             ).fetchone()
             is_new = existing is None
@@ -250,7 +250,9 @@ class CuratorStore:
                         WHEN excluded.functional_area != '' THEN excluded.functional_area
                         ELSE pulled_issues.functional_area
                     END,
-                    backlog_item_id = COALESCE(excluded.backlog_item_id, pulled_issues.backlog_item_id),
+                    backlog_item_id = COALESCE(
+                        excluded.backlog_item_id, pulled_issues.backlog_item_id
+                    ),
                     effort_id = COALESCE(excluded.effort_id, pulled_issues.effort_id),
                     updated_at = excluded.updated_at
                 """,
@@ -395,4 +397,3 @@ class CuratorStore:
             item["summary"] = json.loads(item.pop("summary_json", "{}") or "{}")
             results.append(item)
         return results
-

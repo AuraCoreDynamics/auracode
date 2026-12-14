@@ -9,24 +9,49 @@ import re
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
-
-from black_framework.graph import extract_repo_graph
-from black_framework.planner import compute_plan_waves
-from black_framework.store import BlackStore, _atomic_write_text, _slugify
+from typing import Any
 
 from auracode.curator.config import AUTO_EFFORT_MARKER, AUTO_EFFORT_PREFIX, CuratorConfig
 from auracode.curator.store import CuratorStore
+from black_framework.graph import extract_repo_graph
+from black_framework.planner import compute_plan_waves
+from black_framework.store import BlackStore, _atomic_write_text, _slugify
 
 logger = logging.getLogger(__name__)
 
 _STOPWORDS = frozenset(
     {
-        "the", "and", "for", "with", "that", "this", "from", "into", "when", "where",
-        "issue", "error", "bug", "fix", "add", "update", "support", "should", "does",
-        "not", "are", "was", "have", "has", "will", "can", "auto", "generated",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "when",
+        "where",
+        "issue",
+        "error",
+        "bug",
+        "fix",
+        "add",
+        "update",
+        "support",
+        "should",
+        "does",
+        "not",
+        "are",
+        "was",
+        "have",
+        "has",
+        "will",
+        "can",
+        "auto",
+        "generated",
     }
 )
 
@@ -114,7 +139,13 @@ def _query_aurarouter_json(
                 parsed = json.loads(match.group(0))
                 if isinstance(parsed, dict):
                     return parsed
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError):
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+    ):
         pass
     return None
 
@@ -128,7 +159,7 @@ def classify_issue(
     aurarouter_url: str = "",
     router_fn: Callable[[str, str, str], dict[str, Any] | None] | None = None,
 ) -> tuple[str, str]:
-    """Classify an issue into (code_area, functional_area) via AuraRouter or deterministic fallback."""
+    """Classify an issue into (code_area, functional_area) via AuraRouter or fallback."""
     prompt = (
         "Classify this software issue into JSON with keys 'code_area' and 'functional_area'.\n"
         f"Known code areas: {known_areas}\n"
@@ -170,7 +201,9 @@ def classify_issue(
     return (matched_area, func_area)
 
 
-def _resolve_effort_dir(black_store: BlackStore, effort: dict[str, Any], project_slug: str, effort_id: str) -> Path:
+def _resolve_effort_dir(
+    black_store: BlackStore, effort: dict[str, Any], project_slug: str, effort_id: str
+) -> Path:
     raw_dir = effort.get("effort_dir") or (effort.get("effort") or {}).get("effort_dir")
     if raw_dir:
         return Path(str(raw_dir))
@@ -185,7 +218,9 @@ def _is_non_executed_auto_effort(black_store: BlackStore, effort: dict[str, Any]
         return False
     if eff_id.startswith(AUTO_EFFORT_PREFIX):
         return True
-    eff_dir = _resolve_effort_dir(black_store, effort, str(effort.get("project_slug") or ""), eff_id)
+    eff_dir = _resolve_effort_dir(
+        black_store, effort, str(effort.get("project_slug") or ""), eff_id
+    )
     plan_path = eff_dir / "plan.md"
     if plan_path.is_file():
         try:
@@ -209,7 +244,8 @@ def _render_effort_vision(
     areas = sorted({str(i.get("code_area") or "core") for i in issues})
     funcs = sorted({str(i.get("functional_area") or "general") for i in issues})
     prompt = (
-        "Update the effort vision summary in JSON {\"vision_summary\": \"...\"} for these aggregated issues.\n"
+        'Update the effort vision summary in JSON {"vision_summary": "..."} '
+        "for these aggregated issues.\n"
         f"Project: {project_slug}\nTitle: {title}\n"
         f"Code areas: {areas}\nFunctional areas: {funcs}\n"
         f"Issues: {[{'id': i.get('issue_id'), 'title': i.get('title')} for i in issues]}"
@@ -222,7 +258,8 @@ def _render_effort_vision(
         if routed and routed.get("vision_summary")
         else (
             f"Consolidated remediation and feature effort for `{project_slug}` targeting "
-            f"code area(s) {', '.join(f'`{a}`' for a in areas)} across {len(issues)} linked issue(s)."
+            f"code area(s) {', '.join(f'`{a}`' for a in areas)} "
+            f"across {len(issues)} linked issue(s)."
         )
     )
 
@@ -243,9 +280,11 @@ def _render_effort_vision(
     for iss in issues:
         url = iss.get("url") or ""
         link = f" ([link]({url}))" if url else ""
+        area = iss.get("code_area") or "core"
+        func = iss.get("functional_area") or "general"
         lines.append(
             f"- `#{iss.get('issue_id')}` **{iss.get('title')}** "
-            f"[area: `{iss.get('code_area') or 'core'}`, func: `{iss.get('functional_area') or 'general'}`]{link}"
+            f"[area: `{area}`, func: `{func}`]{link}"
         )
     lines.append("")
     return "\n".join(lines)
@@ -265,7 +304,8 @@ def _render_dag_plan(
         AUTO_EFFORT_MARKER,
         f"# Plan: {title}",
         "",
-        "> **Status:** GATED (Auto-generated by `auracode-issue-curator`; do not execute until Architect approves the execution gate.)",
+        "> **Status:** GATED (Auto-generated by `auracode-issue-curator`; "
+        "do not execute until Architect approves the execution gate.)",
         "",
     ]
 
@@ -420,7 +460,8 @@ def aggregate_issues_to_efforts(
         if best_effort is None:
             date_prefix = datetime.now(UTC).strftime("%Y%m%d")
             title = f"[Auto] {p_slug}: {func_area or code_area} issues"
-            eff_id = f"{AUTO_EFFORT_PREFIX}{date_prefix}-{_slugify(func_area or code_area)}-{uuid.uuid4().hex[:6]}"
+            slug_part = _slugify(func_area or code_area)
+            eff_id = f"{AUTO_EFFORT_PREFIX}{date_prefix}-{slug_part}-{uuid.uuid4().hex[:6]}"
             created = black_store.init_effort(
                 p_slug,
                 title,
@@ -492,7 +533,7 @@ def _efforts_should_merge(
 
     prompt = (
         "Decide if these two non-executed efforts should merge into a single DAG effort. "
-        "Return JSON {\"merge\": true|false}.\n"
+        'Return JSON {"merge": true|false}.\n'
         f"Effort A ({eff_a.get('title')}): {[x.get('title') for x in issues_a]}\n"
         f"Effort B ({eff_b.get('title')}): {[x.get('title') for x in issues_b]}"
     )

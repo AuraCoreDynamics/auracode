@@ -4,15 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-from black_framework.integrations import GitHubProvider, RemoteIssue
-from black_framework.planner import compute_plan_waves
-from black_framework.store import BlackStore, _parse_plan_task_groups
 
 from auracode.curator.aggregator import aggregate_issues_to_efforts, run_cross_effort_sweep
 from auracode.curator.config import (
@@ -28,6 +23,9 @@ from auracode.curator.discovery import sync_with_aurasprout
 from auracode.curator.mas import run_curator_cycle
 from auracode.curator.poller import poll_all_apps
 from auracode.curator.store import CuratorStore
+from black_framework.integrations import GitHubProvider, RemoteIssue
+from black_framework.planner import compute_plan_waves
+from black_framework.store import BlackStore, _parse_plan_task_groups
 
 
 class _FakeIssueProvider:
@@ -62,7 +60,7 @@ def test_aurasprout_ipc_app_base_path_and_cell_apps(tmp_path: Path) -> None:
     sys.path.insert(0, str(aurasprout_src))
     from aurasprout.contracts.paths import SproutPaths
     from aurasprout.installer.registry import InstalledAppRecord, InstalledAppsRegistry
-    from aurasprout.ipc.server import IpcBridgeServer, IpcBridgeState
+    from aurasprout.ipc.server import IpcBridgeServer
 
     paths = SproutPaths(cell_root=tmp_path / "cell", user_root=tmp_path / "sprout_user")
     paths.ensure_cell_layout()
@@ -127,7 +125,7 @@ def test_poll_aggregate_vision_update_and_cross_effort_sweep(tmp_path: Path) -> 
     )
     save_curator_config(storage_root, cfg)
 
-    # 1. Poll two issues in different areas first, verify stored as bugs and aggregated into gated auto- efforts
+    # 1. Poll two issues in different areas; verify bugs & gated auto-efforts
     issues_batch_1 = [
         RemoteIssue(
             issue_id="101",
@@ -185,7 +183,7 @@ def test_poll_aggregate_vision_update_and_cross_effort_sweep(tmp_path: Path) -> 
             for g in eff["gates"]
         )
 
-    # 2. Pull a 3rd issue in 'auth' -> should aggregate into the existing auth effort and update its vision
+    # 2. Pull a 3rd issue in 'auth' -> aggregate into existing auth effort
     issues_batch_2 = [
         RemoteIssue(
             issue_id="103",
@@ -225,8 +223,7 @@ def test_poll_aggregate_vision_update_and_cross_effort_sweep(tmp_path: Path) -> 
     assert len(dag_info.get("waves", [])) >= 1
     primary_gates = b_store.list_phase_gates(primary_id)
     assert any(
-        (g.get("phase_or_wave") or g.get("phase")) == "execution"
-        and g.get("status") == "PENDING"
+        (g.get("phase_or_wave") or g.get("phase")) == "execution" and g.get("status") == "PENDING"
         for g in primary_gates
     )
 

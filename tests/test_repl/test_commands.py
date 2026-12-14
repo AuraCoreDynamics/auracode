@@ -56,6 +56,8 @@ class TestCommandRegistry:
             "sovereignty",
             "retrieval",
             "trace",
+            "profile",
+            "decision",
             "capabilities",
             "permissions",
             "spend",

@@ -14,8 +14,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from black_framework.store import BlackStore
-
 from auracode.curator.aggregator import aggregate_issues_to_efforts, run_cross_effort_sweep
 from auracode.curator.config import (
     DEFAULT_APP_ID,
@@ -26,6 +24,7 @@ from auracode.curator.config import (
 from auracode.curator.discovery import sync_with_aurasprout
 from auracode.curator.poller import poll_all_apps
 from auracode.curator.store import CuratorStore
+from black_framework.store import BlackStore
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +55,13 @@ def _ipc_post_json(
             raw = resp.read().decode("utf-8")
             parsed = json.loads(raw) if raw.strip() else {}
             return parsed if isinstance(parsed, dict) else None
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, OSError):
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+    ):
         return None
 
 
@@ -249,4 +254,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

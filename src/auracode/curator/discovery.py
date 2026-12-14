@@ -8,9 +8,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from black_framework.skill_sync import default_aurasprout_user_root
-from black_framework.store import _slugify
-
 from auracode.curator.config import (
     CuratorConfig,
     MonitoredAppConfig,
@@ -18,6 +15,8 @@ from auracode.curator.config import (
     save_curator_config,
 )
 from auracode.curator.store import CuratorStore
+from black_framework.skill_sync import default_aurasprout_user_root
+from black_framework.store import _slugify
 
 
 @dataclass
@@ -153,9 +152,7 @@ def _discover_from_local_aurasprout(aurasprout_root: Path | None = None) -> list
                     app_id = str(entry.get("appId") or entry.get("app_id") or key).strip()
                     if not app_id:
                         continue
-                    repo_url = str(
-                        entry.get("repositoryUrl") or entry.get("repository_url") or ""
-                    )
+                    repo_url = str(entry.get("repositoryUrl") or entry.get("repository_url") or "")
                     if app_id in apps_by_id:
                         if not apps_by_id[app_id].repository_url and repo_url:
                             apps_by_id[app_id].repository_url = repo_url
@@ -253,4 +250,3 @@ def sync_with_aurasprout(
         "config_updated": config_changed,
         "apps": synced,
     }
-

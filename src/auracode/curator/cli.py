@@ -7,8 +7,6 @@ from pathlib import Path
 
 import click
 
-from black_framework.store import BlackStore, _slugify
-
 from auracode.curator.aggregator import aggregate_issues_to_efforts, run_cross_effort_sweep
 from auracode.curator.config import (
     DEFAULT_APP_ID,
@@ -21,10 +19,13 @@ from auracode.curator.discovery import infer_repo_provider_and_slug, sync_with_a
 from auracode.curator.mas import IssueCuratorMas, run_curator_cycle
 from auracode.curator.poller import poll_all_apps
 from auracode.curator.store import CuratorStore
+from black_framework.store import BlackStore, _slugify
 
 
 @click.group("curator")
-@click.option("--storage-root", type=click.Path(), default=None, help="Override curator storage root")
+@click.option(
+    "--storage-root", type=click.Path(), default=None, help="Override curator storage root"
+)
 @click.option("--black-home", type=click.Path(), default=None, help="Override BLACK home directory")
 @click.pass_context
 def curator(ctx: click.Context, storage_root: str | None, black_home: str | None) -> None:
@@ -50,7 +51,7 @@ def _open_stores(ctx: click.Context) -> tuple[Path, CuratorStore, BlackStore]:
 @click.option("--json", "as_json", is_flag=True, help="Output JSON")
 @click.pass_context
 def sync_apps_cmd(ctx: click.Context, as_json: bool) -> None:
-    """Sync with AuraSprout (standalone and inside AuraGrid) to discover deployed/deployable apps."""
+    """Sync with AuraSprout to discover deployed and deployable apps."""
     root, c_store, _ = _open_stores(ctx)
     cfg = load_curator_config(root)
     res = sync_with_aurasprout(c_store, cfg, root)
@@ -171,7 +172,9 @@ def sweep_cmd(ctx: click.Context, project: str | None, as_json: bool) -> None:
     if as_json:
         click.echo(json.dumps(res, indent=2))
     else:
-        click.echo(f"Merged {res['efforts_merged']} effort(s) across {len(res['merge_groups'])} group(s).")
+        click.echo(
+            f"Merged {res['efforts_merged']} effort(s) across {len(res['merge_groups'])} group(s)."
+        )
 
 
 @curator.command("status")
@@ -216,4 +219,3 @@ def run_cmd(ctx: click.Context, once: bool, interval: int, as_json: bool) -> Non
         return
     mas = IssueCuratorMas(interval_seconds=interval, storage_root=s_root, black_home=b_home)
     mas.run_forever()
-

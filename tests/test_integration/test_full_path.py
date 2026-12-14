@@ -222,7 +222,11 @@ class TestMcpServerIntegration:
             assert "black_ops_ingest" in registered_tools
             assert "black_ops_anomalies" in registered_tools
             assert "black_ops_triage" in registered_tools
-            assert len(registered_tools) == 37
+            assert "auracode_context_slice" in registered_tools
+            assert "auracode_propose_amendment" in registered_tools
+            assert "auracode_inject_amendment" in registered_tools
+            assert "auracode_decision_packets" in registered_tools
+            assert len(registered_tools) == 41
 
         finally:
             if saved is not None:

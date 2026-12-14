@@ -6,6 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from auracode.curator.config import CuratorConfig, MonitoredAppConfig
+from auracode.curator.store import CuratorStore
 from black_framework.integrations import (
     IntegrationConfigError,
     IntegrationTransportError,
@@ -13,9 +15,6 @@ from black_framework.integrations import (
     build_issue_provider,
 )
 from black_framework.store import BlackStore
-
-from auracode.curator.config import CuratorConfig, MonitoredAppConfig
-from auracode.curator.store import CuratorStore
 
 logger = logging.getLogger(__name__)
 

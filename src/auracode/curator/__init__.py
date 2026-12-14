@@ -25,4 +25,3 @@ __all__ = [
     "resolve_curator_storage_root",
     "save_curator_config",
 ]
-
