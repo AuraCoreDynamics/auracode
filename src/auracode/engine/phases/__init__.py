@@ -1,4 +1,4 @@
-"""Built-in Phase 0-4 plugins for AuraCode v2.0."""
+"""Built-in Phase 0-4 plugins for AuraCode."""
 
 from __future__ import annotations
 

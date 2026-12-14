@@ -1,4 +1,4 @@
-"""Coding strategy profiles for AuraCode v2.0 FMoE-First Unification.
+"""Coding strategy profiles for AuraCode FMoE-First Unification.
 
 Maps the 5 AuraCode coding strategy presets (plus ``standard`` alias) onto
 AuraRouter ``ConfigLoader`` configuration sections (``fmoe.route_profile``,

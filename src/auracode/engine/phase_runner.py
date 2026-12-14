@@ -1,4 +1,4 @@
-"""Extensible PhaseRunner, PhaseRegistry, and StagingBuffer for AuraCode v2.0."""
+"""Extensible PhaseRunner, PhaseRegistry, and StagingBuffer for AuraCode."""
 
 from __future__ import annotations
 

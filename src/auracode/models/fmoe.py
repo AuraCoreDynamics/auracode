@@ -1,4 +1,4 @@
-"""Frozen Phase 0 domain contracts for AuraCode v2.0 FMoE-First Unification."""
+"""Frozen Phase 0 domain contracts for AuraCode FMoE-First Unification."""
 
 from __future__ import annotations
 
