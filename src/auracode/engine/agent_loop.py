@@ -12,6 +12,17 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from auracode.black.fmoe_bridge import build_turn_records
+from auracode.black.preflight_audit import (
+    discover_source_files,
+    is_test_path,
+    run_preflight,
+    verify_test_locks,
+)
+from auracode.black.store import BlackStore
+from auracode.engine.decision_tree import evaluate_execution_plan
+from auracode.engine.phase_runner import PhaseContext, PhaseRunner, PhaseStage
+from auracode.models.fmoe import FabricTelemetrySnapshot, RouteBudgetProfile
 from auracode.models.request import (
     EngineRequest,
     EngineResponse,
@@ -27,14 +38,6 @@ from auracode.models.verification import (
 )
 from auracode.routing.artifacts import execute_modifications, parse_artifact_payload
 from auracode.utils.journal import FileJournal
-from black_framework.fmoe_bridge import build_turn_records
-from black_framework.preflight_audit import (
-    discover_source_files,
-    is_test_path,
-    run_preflight,
-    verify_test_locks,
-)
-from black_framework.store import BlackStore
 
 if TYPE_CHECKING:
     from auracode.engine.core import AuraCodeEngine
@@ -70,6 +73,7 @@ class AgenticExecutionLoop:
         black_home: Path | None = None,
         enforce_black_preflight: bool = True,
         test_lock_manifest: Path | None = None,
+        phase_runner: PhaseRunner | None = None,
     ) -> None:
         self.engine = engine
         self.journal = journal or getattr(engine, "_journal", None) or FileJournal()
@@ -80,6 +84,7 @@ class AgenticExecutionLoop:
         self.black_home = black_home
         self.enforce_black_preflight = enforce_black_preflight
         self.test_lock_manifest = test_lock_manifest
+        self.phase_runner = phase_runner or getattr(engine, "_phase_runner", None) or PhaseRunner()
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.event_bus:
@@ -201,6 +206,44 @@ class AgenticExecutionLoop:
                     }
                 }
             )
+            phase_ctx: PhaseContext | None = None
+            if request.options.get("_enable_phased_pipeline"):
+                limit = max(1, int(getattr(self.engine.config, "local_context_limit", 100_000)))
+                p_budget = RouteBudgetProfile(
+                    available_input_budget=limit,
+                    effective_context_limit=limit,
+                    remaining_input_headroom=limit,
+                    per_lane_input_budget=limit,
+                    headroom_score=1.0,
+                    route_profile=getattr(self.engine.config, "route_profile", "standard"),
+                )
+                p_tel = FabricTelemetrySnapshot(
+                    route_profile=getattr(self.engine.config, "route_profile", "standard"),
+                )
+                p_plan = evaluate_execution_plan(
+                    current_req,
+                    current_req.execution_policy,
+                    {"file_count": len(modified_src_files) + 1},
+                    p_tel,
+                    p_budget,
+                    route_profile=getattr(self.engine.config, "route_profile", "standard"),
+                )
+                phase_ctx = PhaseContext(
+                    request=current_req,
+                    policy=current_req.execution_policy,
+                    plan=p_plan,
+                    budget=p_budget,
+                    telemetry=p_tel,
+                    router=self.engine.router,
+                    workspace_root=work_path,
+                    effort_id=eff_id,
+                    tg_id=tg_val,
+                    black_store=store,
+                )
+                await self.phase_runner.run_stage(PhaseStage.PHASE_0, phase_ctx)
+                await self.phase_runner.run_stage(PhaseStage.PHASE_1, phase_ctx)
+                await self.phase_runner.run_stage(PhaseStage.PHASE_2_SIDECAR, phase_ctx)
+
             last_response = await self.engine.execute(current_req)
             if last_response.error:
                 self._emit(
@@ -268,6 +311,11 @@ class AgenticExecutionLoop:
                             before_content=before_map.get(mod.file_path),
                             after_content=after_content,
                         )
+                    if phase_ctx is not None:
+                        phase_ctx.modified_files = sorted(modified_src_files | modified_test_files)
+                        await self.phase_runner.cancel_sidecars(phase_ctx, reason="symbol_mutated")
+                        await self.phase_runner.run_stage(PhaseStage.PHASE_3, phase_ctx)
+                        await self.phase_runner.run_stage(PhaseStage.PHASE_4, phase_ctx)
 
             # Detect modified .py files in workspace
             has_modified_py = any(f.endswith(".py") for f in modified_src_files)
@@ -475,6 +523,24 @@ class AgenticExecutionLoop:
                         ),
                         remediation_attempts_used=min(3, max(0, budget_state.current_attempt)),
                     )
+                    store.open_decision_packet(
+                        effort_id=eff_id,
+                        trigger="REMEDIATION_EXHAUSTED",
+                        summary=(
+                            f"Remediation exhausted after {budget_state.current_attempt} "
+                            f"attempts for {tg_val}."
+                        ),
+                        options=[
+                            {
+                                "option_id": "amend_scope",
+                                "label": "Propose mid-flight scope amendment",
+                                "recommended": True,
+                            },
+                            {"option_id": "abort", "label": "Abort Task Group"},
+                        ],
+                        task_group_id=tg_val,
+                        context={"diagnosis": diagnosis_text[:300]},
+                    )
                 enriched_response = self._attach_verification_metadata(
                     last_response, outcome="remediation_exhausted"
                 )
@@ -637,6 +703,8 @@ class AgenticExecutionLoop:
             deterministic_first=(
                 base_meta.deterministic_first if base_meta.deterministic_first is not None else True
             ),
+            execution_plan=base_meta.execution_plan,
+            phase_telemetry=base_meta.phase_telemetry,
         )
         return EngineResponse(
             request_id=response.request_id,
