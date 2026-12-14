@@ -167,6 +167,8 @@ class ExecutionMetadata(BaseModel):
     backend_warnings: list[str] = []
     routing_context: dict[str, Any] | None = None  # _aura_routing_context from AuraRouter (TG4)
     deterministic_first: bool | None = None
+    execution_plan: dict[str, Any] | None = None
+    phase_telemetry: list[dict[str, Any]] = []
 
 
 class EngineResponse(BaseModel):

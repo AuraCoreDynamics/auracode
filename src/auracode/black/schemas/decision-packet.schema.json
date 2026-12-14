@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/decision-packet.schema.json",
+  "title": "BLACK Framework DecisionPacket Schema v2.4",
+  "description": "Structured Co-Architect decision request emitted when execution hits an architectural boundary, sovereignty conflict, test-lock dispute, or remediation exhaustion.",
+  "type": "object",
+  "required": [
+    "packet_id",
+    "effort_id",
+    "trigger",
+    "summary",
+    "status",
+    "options",
+    "created_at"
+  ],
+  "properties": {
+    "packet_id": { "type": "string", "minLength": 1 },
+    "effort_id": { "type": "string", "minLength": 1 },
+    "task_group_id": { "type": ["string", "null"] },
+    "phase_id": { "type": ["string", "null"] },
+    "trigger": {
+      "type": "string",
+      "enum": [
+        "BOUNDARY_SHIFT",
+        "SOVEREIGNTY_CONFLICT",
+        "TEST_LOCK_DISPUTE",
+        "REMEDIATION_EXHAUSTED",
+        "PUBLIC_API_DRIFT",
+        "SCOPE_AMENDMENT"
+      ]
+    },
+    "summary": { "type": "string", "minLength": 1 },
+    "context": { "type": "object" },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["option_id", "label"],
+        "properties": {
+          "option_id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string" },
+          "recommended": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["OPEN", "RESOLVED", "DISMISSED"]
+    },
+    "chosen_option": { "type": ["string", "null"] },
+    "resolution_notes": { "type": ["string", "null"] },
+    "created_at": { "type": "string" },
+    "resolved_at": { "type": ["string", "null"] }
+  },
+  "additionalProperties": false
+}

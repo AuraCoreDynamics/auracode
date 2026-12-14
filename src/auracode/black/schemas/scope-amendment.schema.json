@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/scope-amendment.schema.json",
+  "title": "BLACK Framework ScopeAmendmentProposal Schema v2.4",
+  "description": "Emitted when a Co-Architect or agent proposes a mid-flight scope amendment to unexecuted Task Groups.",
+  "type": "object",
+  "required": [
+    "amendment_id",
+    "effort_id",
+    "title",
+    "rationale",
+    "status",
+    "workstreams",
+    "created_at"
+  ],
+  "properties": {
+    "amendment_id": { "type": "string", "minLength": 1 },
+    "effort_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "rationale": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["PROPOSED", "APPROVED", "INJECTED", "REJECTED"]
+    },
+    "workstreams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "touched_file_hints"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "profile": { "type": "string" },
+          "touched_file_hints": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "acceptance_criteria": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "consumes": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "affected_task_groups": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "spawned_task_groups": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "proposed_by": { "type": "string" },
+    "resolved_by": { "type": ["string", "null"] },
+    "resolution_notes": { "type": ["string", "null"] },
+    "created_at": { "type": "string" },
+    "resolved_at": { "type": ["string", "null"] }
+  },
+  "additionalProperties": false
+}

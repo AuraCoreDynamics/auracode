@@ -18,6 +18,10 @@ _KIND_TO_SCHEMA = {
     "validation-result": "validation-result.schema.json",
     "der": "design-exception-report.schema.json",
     "design-exception-report": "design-exception-report.schema.json",
+    "scope-amendment": "scope-amendment.schema.json",
+    "amendment": "scope-amendment.schema.json",
+    "decision-packet": "decision-packet.schema.json",
+    "packet": "decision-packet.schema.json",
 }
 
 

@@ -50,6 +50,9 @@ class AuraCodeConfig(BaseModel):
     workspaces: list[str] = []
     auth_token: str | None = None
     grid_storage_mirrors_path: str | None = None
+    # FMoE-First v2.0 strategy preset & per-phase timeouts
+    route_profile: str = "standard"
+    phase_timeouts: dict[str, float] = {}
 
     @model_validator(mode="after")
     def _validate_pki_paths(self) -> AuraCodeConfig:

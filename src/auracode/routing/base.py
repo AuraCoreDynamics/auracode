@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from typing import Any
@@ -9,6 +10,11 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from auracode.models.context import SessionContext
+from auracode.models.fmoe import (
+    FabricTelemetrySnapshot,
+    LaneDispatchContext,
+    RouteBudgetProfile,
+)
 from auracode.models.request import RequestIntent, TokenUsage
 
 
@@ -169,3 +175,80 @@ class BaseRouterBackend(ABC):
         services = await self.list_services()
         analyzers = await self.list_analyzers()
         return {"models": len(models), "services": len(services), "analyzers": len(analyzers)}
+
+    # ── FMoE-First v2.0 negotiation & lane dispatch (default fallbacks) ────
+
+    async def negotiate_budget(
+        self,
+        role: str = "coding",
+        estimated_tokens: int = 0,
+        context_limit: int | None = None,
+    ) -> RouteBudgetProfile:
+        """Return a normalized budget profile for the requested role."""
+        limit = context_limit or 100_000
+        available = max(0, limit - max(0, estimated_tokens))
+        headroom = available / limit if limit > 0 else 0.0
+        bias: str
+        if available <= 16_000:
+            bias = "micro_slice"
+        elif available >= 128_000 and headroom >= 0.5:
+            bias = "mega_context"
+        else:
+            bias = "balanced"
+        return RouteBudgetProfile(
+            available_input_budget=available,
+            effective_context_limit=limit,
+            remaining_input_headroom=available,
+            per_lane_input_budget=available,
+            headroom_score=headroom,
+            recommended_concurrency_slots=1,
+            is_cloud=False,
+            unbounded=False,
+            fits_budget=estimated_tokens <= limit,
+            route_profile="standard",
+            compaction_bias=bias,  # type: ignore[arg-type]
+        )
+
+    async def get_fabric_telemetry(self) -> FabricTelemetrySnapshot:
+        """Return live fabric telemetry snapshot (default fallback)."""
+        models = await self.list_models()
+        return FabricTelemetrySnapshot(
+            route_profile="standard",
+            slm_pool_available=False,
+            slm_idle_slots=0,
+            cloud_available=False,
+            local_models_count=len(models),
+            cloud_models_count=0,
+            recommended_concurrency_slots=1,
+        )
+
+    async def dispatch_lane(
+        self,
+        prompt: str,
+        intent: RequestIntent,
+        context: SessionContext | None = None,
+        lane_context: LaneDispatchContext | None = None,
+        options: dict[str, Any] | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RouteResult:
+        """Dispatch a lane-aware prompt, honoring cooperative cancellation."""
+        if cancel_event is not None and cancel_event.is_set():
+            return RouteResult(
+                content="",
+                model_used="cancelled",
+                metadata={
+                    "skipped": True,
+                    "reason": "cancelled_pre_dispatch",
+                    "lane_context": lane_context.model_dump() if lane_context else None,
+                },
+            )
+        merged_options = dict(options or {})
+        if lane_context is not None:
+            merged_options.setdefault("lane_context", lane_context.model_dump())
+            if lane_context.system_prefix is not None:
+                merged_options.setdefault("system_prefix", lane_context.system_prefix)
+            if lane_context.static_prefix_chars:
+                merged_options.setdefault("static_prefix_chars", lane_context.static_prefix_chars)
+            if lane_context.focus_symbols:
+                merged_options.setdefault("focus_symbols", list(lane_context.focus_symbols))
+        return await self.route(prompt, intent, context, merged_options)
