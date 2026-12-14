@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from auracode.engine.decision_tree import evaluate_execution_plan
+from auracode.engine.phase_runner import PhaseContext, PhaseRunner, PhaseStage
 from auracode.engine.session import SessionManager
 from auracode.models.config import AuraCodeConfig
 from auracode.models.context import SessionContext
+from auracode.models.fmoe import (
+    ExecutionPlan,
+    FabricTelemetrySnapshot,
+    RouteBudgetProfile,
+)
 from auracode.models.normalization import normalize_options_to_policy
 from auracode.models.request import (
     DegradationNotice,
@@ -54,12 +62,17 @@ class AuraCodeEngine:
         config: AuraCodeConfig,
         router: BaseRouterBackend,
         event_bus: Any | None = None,
+        *,
+        phase_runner: PhaseRunner | None = None,
+        compactor: Any | None = None,
     ) -> None:
         self.config = config
         self.router = router
         self.event_bus = event_bus
         self.session_manager = SessionManager()
         self._journal = FileJournal()
+        self._phase_runner = phase_runner
+        self._compactor = compactor
 
     def _build_route_options(
         self, request: EngineRequest, effective_policy: ExecutionPolicy
@@ -117,16 +130,24 @@ class AuraCodeEngine:
 
             route_options = self._build_route_options(request, effective_policy)
 
+            (
+                budget,
+                telemetry,
+                plan,
+                phase_telemetry,
+                phase_degradations,
+            ) = await self._prepare_phased_context(
+                request=request,
+                effective_policy=effective_policy,
+                session=session,
+                route_options=route_options,
+            )
+
             # --- Agentic Loop (Task 3.1) ---
             if effective_policy.mode == ExecutionMode.MONOLOGUE:
                 # Monologue mode is handled as a single (but long) call
                 # to aurarouter's monologue orchestrator
                 pass
-
-            # If we wanted a local agentic loop in auracode, we'd implement it here.
-            # For now, we delegate the reasoning loop to aurarouter but we could
-            # add a multi-turn loop here if the model returns tool calls that
-            # aurarouter doesn't handle.
 
             # Clear journal before execution if not preserving across loop turns
             if hasattr(self, "_journal") and not request.options.get("_preserve_journal"):
@@ -144,8 +165,13 @@ class AuraCodeEngine:
             if hasattr(self, "_journal"):
                 journal_entries = self._journal.to_dict()
 
-            # Build execution metadata from backend result.
-            exec_meta = self._extract_execution_metadata(route_result)
+            # Build execution metadata from backend result + phased execution plan.
+            exec_meta = self._extract_execution_metadata(
+                route_result,
+                execution_plan=plan.model_dump(),
+                phase_telemetry=phase_telemetry,
+                extra_degradations=phase_degradations,
+            )
 
             response = EngineResponse(
                 request_id=request.request_id,
@@ -295,14 +321,124 @@ class AuraCodeEngine:
         except Exception as e:
             return {"error": str(e)}
 
+    async def _prepare_phased_context(
+        self,
+        *,
+        request: EngineRequest,
+        effective_policy: ExecutionPolicy,
+        session: SessionContext,
+        route_options: dict[str, Any],
+    ) -> tuple[
+        RouteBudgetProfile,
+        FabricTelemetrySnapshot,
+        ExecutionPlan,
+        list[dict[str, Any]],
+        list[DegradationNotice],
+    ]:
+        """Negotiate budget/telemetry, evaluate ExecutionPlan, and optionally run Phases 0-1."""
+        budget: RouteBudgetProfile | None = None
+        if hasattr(self.router, "negotiate_budget"):
+            try:
+                raw_budget = await self.router.negotiate_budget(
+                    estimated_tokens=max(0, len(request.prompt) // 4),
+                )
+                if isinstance(raw_budget, RouteBudgetProfile):
+                    budget = raw_budget
+            except Exception:
+                log.debug("engine.negotiate_budget_fallback", exc_info=True)
+        if budget is None:
+            limit = max(1, int(getattr(self.config, "local_context_limit", 100_000)))
+            budget = RouteBudgetProfile(
+                available_input_budget=limit,
+                effective_context_limit=limit,
+                remaining_input_headroom=limit,
+                per_lane_input_budget=limit,
+                headroom_score=1.0,
+                route_profile=getattr(self.config, "route_profile", "standard"),
+            )
+
+        telemetry: FabricTelemetrySnapshot | None = None
+        if hasattr(self.router, "get_fabric_telemetry"):
+            try:
+                raw_tel = await self.router.get_fabric_telemetry()
+                if isinstance(raw_tel, FabricTelemetrySnapshot):
+                    telemetry = raw_tel
+            except Exception:
+                log.debug("engine.get_fabric_telemetry_fallback", exc_info=True)
+        if telemetry is None:
+            telemetry = FabricTelemetrySnapshot(
+                route_profile=getattr(self.config, "route_profile", "standard"),
+            )
+
+        graph_stats = {
+            "file_count": len(session.files or []),
+            "estimated_lines": max(0, len(request.prompt.splitlines())),
+            "doc_edges": 0,
+            "risk_tags": [],
+        }
+        plan = evaluate_execution_plan(
+            request,
+            effective_policy,
+            graph_stats,
+            telemetry,
+            budget,
+            route_profile=getattr(self.config, "route_profile", "standard"),
+            phase_timeouts=getattr(self.config, "phase_timeouts", {}),
+        )
+
+        phase_telemetry: list[dict[str, Any]] = []
+        phase_degradations: list[DegradationNotice] = []
+        run_phases = bool(
+            self._phase_runner is not None
+            or self._compactor is not None
+            or request.options.get("_enable_phased_pipeline")
+        )
+        if run_phases and not request.options.get("_skip_phased_pipeline"):
+            runner = self._phase_runner or PhaseRunner()
+            ctx = PhaseContext(
+                request=request,
+                policy=effective_policy,
+                plan=plan,
+                budget=budget,
+                telemetry=telemetry,
+                router=self.router,
+                workspace_root=Path(session.working_directory or ".").resolve(),
+                compactor=self._compactor,
+            )
+            await runner.run_stage(PhaseStage.PHASE_0, ctx)
+            await runner.run_stage(PhaseStage.PHASE_1, ctx)
+            if ctx.compacted_slice is not None:
+                slc = ctx.compacted_slice
+                if slc.stable_prefix:
+                    route_options.setdefault("system_prefix", slc.stable_prefix)
+                    route_options.setdefault("static_prefix_chars", len(slc.stable_prefix))
+                if slc.focus_symbols:
+                    route_options.setdefault("focus_symbols", list(slc.focus_symbols))
+            phase_telemetry = ctx.phase_telemetry
+            phase_degradations = ctx.degradations
+
+        return budget, telemetry, plan, phase_telemetry, phase_degradations
+
     @staticmethod
-    def _extract_execution_metadata(route_result) -> ExecutionMetadata | None:
+    def _extract_execution_metadata(
+        route_result: Any,
+        *,
+        execution_plan: dict[str, Any] | None = None,
+        phase_telemetry: list[dict[str, Any]] | None = None,
+        extra_degradations: list[DegradationNotice] | None = None,
+    ) -> ExecutionMetadata | None:
         """Build ExecutionMetadata from a RouteResult if metadata is present."""
         meta = route_result.metadata
-        if not meta and not getattr(route_result, "degradations", None):
+        if (
+            not meta
+            and not getattr(route_result, "degradations", None)
+            and execution_plan is None
+            and not phase_telemetry
+            and not extra_degradations
+        ):
             return None
 
-        degradation_notices: list[DegradationNotice] = []
+        degradation_notices: list[DegradationNotice] = list(extra_degradations or [])
         raw_degradations = getattr(route_result, "degradations", []) or meta.get("degradations", [])
         for d in raw_degradations:
             if isinstance(d, DegradationNotice):
@@ -324,4 +460,6 @@ class AuraCodeEngine:
             backend_warnings=meta.get("backend_warnings", []),
             routing_context=getattr(route_result, "routing_context", None),
             deterministic_first=meta.get("deterministic_first"),
+            execution_plan=execution_plan,
+            phase_telemetry=list(phase_telemetry or []),
         )
