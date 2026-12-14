@@ -12,11 +12,16 @@ import ast
 import fnmatch
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import sys
 import tomllib
 from collections import deque
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -27,19 +32,23 @@ class NodeKind(StrEnum):
     MODULE = "MODULE"  # Code module (e.g. black_framework.store)
     FILE = "FILE"  # Source file (e.g. src/black_framework/store.py)
     SYMBOL = "SYMBOL"  # Class, function, method, interface
+    DOC_SECTION = "DOC_SECTION"  # Markdown heading section
     TASK_GROUP = "TASK_GROUP"  # Planned/executed task group (e.g. TG1)
     RESOURCE = "RESOURCE"  # Shared resource (DB table, socket, env key)
 
 
 class EdgeKind(StrEnum):
     IMPORTS = "IMPORTS"  # Module/File -> Module/Package
-    DEFINES = "DEFINES"  # File/Module -> Symbol
+    DEFINES = "DEFINES"  # File/Module -> Symbol / DocSection
     CALLS = "CALLS"  # Symbol -> Symbol
+    DOCUMENTS = "DOCUMENTS"  # DocSection -> Symbol / File / Module
+    TESTS = "TESTS"  # Test Symbol/File -> Symbol/File
     PRODUCES = "PRODUCES"  # TaskGroup -> Symbol / File / Schema
     CONSUMES = "CONSUMES"  # TaskGroup -> Symbol / File / Schema
     MODIFIES = "MODIFIES"  # TaskGroup -> File
     DEPENDS_ON = "DEPENDS_ON"  # TaskGroup -> TaskGroup / Module -> Module
     CONFLICTS_WITH = "CONFLICTS_WITH"  # TaskGroup <-> TaskGroup collision
+    OWNED_BY_TG = "OWNED_BY_TG"  # File / Symbol / Contract -> TaskGroup
 
 
 class ConflictStrategy(StrEnum):
@@ -856,76 +865,8 @@ class ArchitectureGraph:
 # -----------------------------------------------------------------------------
 
 
-def build_codebase_graph(
-    project_root: Path | str, include_tests: bool = False
-) -> ArchitectureGraph:
-    """Deterministically extract base architecture, SBOM, modules, and symbols using AST."""
-    root = Path(project_root).resolve()
-    graph = ArchitectureGraph()
-
-    # 1. Parse SBOM / External Dependencies from pyproject.toml
-    pyproject_path = root / "pyproject.toml"
-    if pyproject_path.is_file():
-        try:
-            with open(pyproject_path, "rb") as f:
-                pyproj = tomllib.load(f)
-            project_info = pyproj.get("project", {})
-            p_name = project_info.get("name", root.name)
-            p_version = project_info.get("version", "0.1.0")
-
-            # Project root node
-            graph.add_node(
-                Node(
-                    id=f"pkg:{p_name}",
-                    kind=NodeKind.PACKAGE,
-                    name=p_name,
-                    path="pyproject.toml",
-                    metadata={"version": p_version, "role": "root_project"},
-                )
-            )
-
-            # Direct dependencies
-            deps = project_info.get("dependencies", [])
-            for dep_str in deps:
-                dep_name = re.split(r"[><=~!]", dep_str)[0].strip()
-                if dep_name:
-                    pkg_id = f"pkg:{dep_name}"
-                    graph.add_node(
-                        Node(
-                            id=pkg_id,
-                            kind=NodeKind.PACKAGE,
-                            name=dep_name,
-                            metadata={"spec": dep_str, "type": "runtime"},
-                        )
-                    )
-                    graph.add_edge(
-                        Edge(
-                            source=f"pkg:{p_name}",
-                            target=pkg_id,
-                            kind=EdgeKind.DEPENDS_ON,
-                        )
-                    )
-
-            # Optional/Dev dependencies
-            opt_deps = project_info.get("optional-dependencies", {})
-            for group, group_deps in opt_deps.items():
-                for dep_str in group_deps:
-                    dep_name = re.split(r"[><=~!]", dep_str)[0].strip()
-                    if dep_name:
-                        pkg_id = f"pkg:{dep_name}"
-                        graph.add_node(
-                            Node(
-                                id=pkg_id,
-                                kind=NodeKind.PACKAGE,
-                                name=dep_name,
-                                metadata={"spec": dep_str, "type": f"optional:{group}"},
-                            )
-                        )
-        except (tomllib.TOMLDecodeError, OSError):
-            pass
-
-    # 2. Walk Python files and parse AST
-    excluded_dirs = {
+_EXCLUDED_DIRS = frozenset(
+    {
         ".git",
         ".venv",
         "venv",
@@ -941,19 +882,12 @@ def build_codebase_graph(
         "miniconda",
         "portabella",
         ".agents",
+        ".auracode",
     }
+)
 
-    py_files: list[Path] = []
-    for p in root.rglob("*.py"):
-        rel_parts = p.relative_to(root).parts
-        if any(part in excluded_dirs for part in rel_parts):
-            continue
-        if not include_tests and (rel_parts[0] in ("tests", "test") or p.name.startswith("test_")):
-            continue
-        py_files.append(p)
-
-    stdlib_names = getattr(sys, "stdlib_module_names", frozenset())
-    builtin_names = {
+_BUILTIN_MODULE_NAMES = frozenset(
+    {
         "sys",
         "os",
         "io",
@@ -998,15 +932,737 @@ def build_codebase_graph(
         "glob",
         "fnmatch",
         "tomllib",
-        "typing",
     }
+)
 
-    def is_stdlib(name):
-        return name in stdlib_names or name in builtin_names
+_RISK_SQL_TOKENS = ("sqlite3", "execute", "executemany", "executescript", "pragma")
+_RISK_SQL_KEYWORDS = ("select ", "insert ", "update ", "delete ", "create table", "begin immediate")
+_RISK_LOCK_TOKENS = (
+    "lock",
+    "rlock",
+    "semaphore",
+    "mutex",
+    "condition",
+    "acquire",
+    "release",
+    "threading",
+)
+_RISK_AUTH_TOKENS = (
+    "auth",
+    "token",
+    "jwt",
+    "oauth",
+    "password",
+    "passwd",
+    "secret",
+    "credential",
+    "api_key",
+    "apikey",
+    "permission",
+    "rbac",
+    "hmac",
+    "login",
+    "session",
+)
+_RISK_IO_TOKENS = (
+    "open",
+    "read_text",
+    "write_text",
+    "read_bytes",
+    "write_bytes",
+    "mkdir",
+    "unlink",
+    "rmdir",
+    "shutil",
+    "subprocess",
+    "socket",
+    "urllib",
+    "httpx",
+    "aiohttp",
+    "requests",
+    "fsync",
+    "replace",
+    "mkstemp",
+    "tempfile",
+)
+_RISK_FFI_TOKENS = ("ctypes", "cffi", "cdll", "windll", "oledll", "pydll", "ffi")
+
+
+def _is_stdlib_module(name: str) -> bool:
+    stdlib_names = getattr(sys, "stdlib_module_names", frozenset())
+    return name in stdlib_names or name in _BUILTIN_MODULE_NAMES
+
+
+def _dotted_module_from_rel_posix(rel_posix: str) -> tuple[str, list[str]]:
+    parts = list(Path(rel_posix).parts)
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    if parts and parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts), parts
+
+
+def _extract_symbol_signature(
+    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    if isinstance(node, ast.ClassDef):
+        bases = ", ".join(ast.unparse(b) for b in node.bases)
+        return f"class {node.name}({bases})" if bases else f"class {node.name}"
+    prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
+    args_str = ast.unparse(node.args)
+    ret_str = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
+    return f"{prefix}{node.name}({args_str}){ret_str}"
+
+
+def _extract_docstring_summary(
+    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> str:
+    doc = ast.get_docstring(node) or ""
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped[:200]
+    return ""
+
+
+def _extract_risk_tags(node: ast.AST, source_slice: str) -> list[str]:
+    tags: set[str] = set()
+    lower_src = source_slice.lower()
+
+    if isinstance(node, ast.AsyncFunctionDef):
+        tags.add("async")
+
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Await | ast.AsyncFor | ast.AsyncWith | ast.AsyncFunctionDef):
+            tags.add("async")
+        elif isinstance(sub, ast.Global | ast.Nonlocal):
+            tags.add("state")
+        elif isinstance(sub, ast.Assign | ast.AugAssign | ast.AnnAssign):
+            targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+            for tgt in targets:
+                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name):
+                    if tgt.value.id in ("self", "cls"):
+                        tags.add("state")
+                elif isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Attribute):
+                    if tgt.value.attr == "environ":
+                        tags.add("state")
+        elif isinstance(sub, ast.Name):
+            lid = sub.id.lower()
+            if any(tok in lid for tok in _RISK_AUTH_TOKENS):
+                tags.add("auth")
+            if any(tok in lid for tok in _RISK_LOCK_TOKENS):
+                tags.add("lock")
+            if lid in _RISK_FFI_TOKENS:
+                tags.add("ffi")
+            if lid in ("sqlite3", "shutil", "subprocess", "socket", "urllib", "tempfile"):
+                if lid == "sqlite3":
+                    tags.add("sql")
+                else:
+                    tags.add("io")
+        elif isinstance(sub, ast.Attribute):
+            lattr = sub.attr.lower()
+            if lattr in _RISK_SQL_TOKENS:
+                tags.add("sql")
+            if lattr in _RISK_IO_TOKENS:
+                tags.add("io")
+            if any(tok in lattr for tok in _RISK_LOCK_TOKENS):
+                tags.add("lock")
+            if any(tok in lattr for tok in _RISK_AUTH_TOKENS):
+                tags.add("auth")
+            if lattr in _RISK_FFI_TOKENS:
+                tags.add("ffi")
+        elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+            fname = sub.func.id.lower()
+            if fname in _RISK_IO_TOKENS:
+                tags.add("io")
+        elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            lval = sub.value.lower()
+            if any(kw in lval for kw in _RISK_SQL_KEYWORDS):
+                tags.add("sql")
+
+    if any(kw in lower_src for kw in _RISK_SQL_KEYWORDS):
+        tags.add("sql")
+
+    return sorted(tags)
+
+
+def _build_symbol_metadata(
+    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    lines: list[str],
+    base_meta: dict[str, Any],
+) -> dict[str, Any]:
+    start_line = int(node.lineno)
+    end_line = int(getattr(node, "end_lineno", None) or start_line)
+    if lines and 1 <= start_line <= len(lines):
+        slice_text = "\n".join(lines[start_line - 1 : min(end_line, len(lines))])
+    else:
+        slice_text = ast.dump(node)
+    body_sha256 = hashlib.sha256(slice_text.encode("utf-8")).hexdigest()
+    token_estimate = max(1, len(slice_text) // 4) if slice_text else 1
+
+    meta = dict(base_meta)
+    meta.update(
+        {
+            "line": start_line,
+            "start_line": start_line,
+            "end_line": end_line,
+            "signature": _extract_symbol_signature(node),
+            "docstring_summary": _extract_docstring_summary(node),
+            "body_sha256": body_sha256,
+            "token_estimate": token_estimate,
+            "risk_tags": _extract_risk_tags(node, slice_text),
+        }
+    )
+    return meta
+
+
+def _is_type_checking_guard(test_node: ast.AST) -> bool:
+    if isinstance(test_node, ast.Name) and test_node.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test_node, ast.Attribute) and test_node.attr == "TYPE_CHECKING":
+        return True
+    return isinstance(test_node, ast.Constant) and test_node.value is False
+
+
+def _iter_import_nodes(
+    stmts: list[ast.stmt], *, in_func: bool = False
+) -> Iterator[tuple[ast.stmt, bool]]:
+    for stmt in stmts:
+        if isinstance(stmt, ast.Import | ast.ImportFrom):
+            yield stmt, in_func
+        elif isinstance(stmt, ast.If):
+            if not _is_type_checking_guard(stmt.test):
+                yield from _iter_import_nodes(stmt.body, in_func=in_func)
+            yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+        elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield from _iter_import_nodes(stmt.body, in_func=True)
+        elif isinstance(stmt, ast.ClassDef):
+            yield from _iter_import_nodes(stmt.body, in_func=in_func)
+        elif isinstance(stmt, ast.With | ast.AsyncWith | ast.For | ast.AsyncFor | ast.While):
+            yield from _iter_import_nodes(stmt.body, in_func=in_func)
+            if hasattr(stmt, "orelse") and stmt.orelse:
+                yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+        elif isinstance(stmt, ast.Try):
+            yield from _iter_import_nodes(stmt.body, in_func=in_func)
+            for h in stmt.handlers:
+                yield from _iter_import_nodes(h.body, in_func=in_func)
+            yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
+            yield from _iter_import_nodes(stmt.finalbody, in_func=in_func)
+
+
+def _extract_call_chain(func_node: ast.AST) -> list[str]:
+    chain: list[str] = []
+    curr: ast.AST | None = func_node
+    while isinstance(curr, ast.Attribute):
+        chain.append(curr.attr)
+        curr = curr.value
+    if isinstance(curr, ast.Name):
+        chain.append(curr.id)
+        chain.reverse()
+        return chain
+    return []
+
+
+def _resolve_module_imports(
+    *,
+    p: Path,
+    module_id: str,
+    parts: list[str],
+    tree: ast.AST,
+    mod_index: dict[str, str],
+    module_symbols: dict[str, dict[str, str]],
+) -> tuple[list[Edge], list[Node], dict[str, str], dict[str, str]]:
+    """Resolve imports for one module into IMPORTS edges, external pkg nodes, and bindings."""
+    edges: list[Edge] = []
+    pkg_nodes: list[Node] = []
+    imported_symbols: dict[str, str] = {}
+    imported_modules: dict[str, str] = {}
+
+    for node, is_lazy in _iter_import_nodes(getattr(tree, "body", [])):
+        edge_meta = {"lazy": True} if is_lazy else {}
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imp_name = alias.name
+                top_name = imp_name.split(".")[0]
+                local_name = alias.asname or top_name
+                if imp_name in mod_index:
+                    tgt = mod_index[imp_name]
+                    imported_modules[local_name] = imp_name
+                    if not alias.asname:
+                        imported_modules[imp_name] = imp_name
+                    if tgt != module_id:
+                        edges.append(
+                            Edge(
+                                source=module_id,
+                                target=tgt,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
+                        )
+                elif top_name in mod_index:
+                    tgt = mod_index[top_name]
+                    imported_modules[local_name] = top_name
+                    if tgt != module_id:
+                        edges.append(
+                            Edge(
+                                source=module_id,
+                                target=tgt,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
+                        )
+                elif not _is_stdlib_module(top_name):
+                    target_pkg = f"pkg:{top_name}"
+                    pkg_nodes.append(
+                        Node(
+                            id=target_pkg,
+                            kind=NodeKind.PACKAGE,
+                            name=top_name,
+                            metadata={"type": "external"},
+                        )
+                    )
+                    edges.append(
+                        Edge(
+                            source=module_id,
+                            target=target_pkg,
+                            kind=EdgeKind.IMPORTS,
+                            metadata=edge_meta,
+                        )
+                    )
+
+        elif isinstance(node, ast.ImportFrom):
+            resolved_mod = None
+            if node.level > 0:
+                pkg_parts = parts if p.stem == "__init__" else (parts[:-1] if parts else parts)
+                up_levels = node.level - 1
+                if up_levels <= len(pkg_parts):
+                    base_parts = pkg_parts[: len(pkg_parts) - up_levels]
+                    if node.module:
+                        resolved_mod = ".".join(base_parts + node.module.split("."))
+                    else:
+                        resolved_mod = ".".join(base_parts)
+            elif node.module:
+                resolved_mod = node.module
+
+            if resolved_mod:
+                top_name = resolved_mod.split(".")[0]
+                if resolved_mod in mod_index:
+                    tgt = mod_index[resolved_mod]
+                    if tgt != module_id:
+                        edges.append(
+                            Edge(
+                                source=module_id,
+                                target=tgt,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
+                        )
+                    tgt_syms = module_symbols.get(tgt, {})
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        local_name = alias.asname or alias.name
+                        if alias.name in tgt_syms:
+                            imported_symbols[local_name] = tgt_syms[alias.name]
+                        else:
+                            sub_mod = f"{resolved_mod}.{alias.name}"
+                            if sub_mod in mod_index:
+                                imported_modules[local_name] = sub_mod
+                elif top_name in mod_index:
+                    tgt = mod_index[top_name]
+                    if tgt != module_id:
+                        edges.append(
+                            Edge(
+                                source=module_id,
+                                target=tgt,
+                                kind=EdgeKind.IMPORTS,
+                                metadata=edge_meta,
+                            )
+                        )
+                    for alias in node.names:
+                        if alias.name == "*":
+                            continue
+                        local_name = alias.asname or alias.name
+                        sub_mod = f"{resolved_mod}.{alias.name}"
+                        if sub_mod in mod_index:
+                            imported_modules[local_name] = sub_mod
+                elif not _is_stdlib_module(top_name):
+                    target_pkg = f"pkg:{top_name}"
+                    pkg_nodes.append(
+                        Node(
+                            id=target_pkg,
+                            kind=NodeKind.PACKAGE,
+                            name=top_name,
+                            metadata={"type": "external"},
+                        )
+                    )
+                    edges.append(
+                        Edge(
+                            source=module_id,
+                            target=target_pkg,
+                            kind=EdgeKind.IMPORTS,
+                            metadata=edge_meta,
+                        )
+                    )
+
+    return edges, pkg_nodes, imported_symbols, imported_modules
+
+
+def _resolve_call_target(
+    *,
+    subnode: ast.Call,
+    class_name: str | None,
+    sym_map: dict[str, str],
+    imported_symbols: dict[str, str],
+    imported_modules: dict[str, str],
+    mod_index: dict[str, str],
+    module_symbols: dict[str, dict[str, str]],
+) -> str | None:
+    chain = _extract_call_chain(subnode.func)
+    if chain:
+        if len(chain) == 1:
+            name = chain[0]
+            if name in sym_map:
+                return sym_map[name]
+            if name in imported_symbols:
+                return imported_symbols[name]
+            return None
+
+        head = chain[0]
+        tail = chain[-1]
+        if head in ("self", "cls") and class_name:
+            method_key = f"{class_name}.{tail}"
+            if method_key in sym_map:
+                return sym_map[method_key]
+
+        if head in imported_modules:
+            mod_prefix = ".".join([imported_modules[head]] + chain[1:-1])
+            if mod_prefix in mod_index:
+                tgt_syms = module_symbols.get(mod_index[mod_prefix], {})
+                if tail in tgt_syms:
+                    return tgt_syms[tail]
+            full_prefix = ".".join(chain[:-1])
+            if full_prefix in mod_index:
+                tgt_syms = module_symbols.get(mod_index[full_prefix], {})
+                if tail in tgt_syms:
+                    return tgt_syms[tail]
+            base_mod = imported_modules[head]
+            if base_mod in mod_index:
+                tgt_syms = module_symbols.get(mod_index[base_mod], {})
+                if len(chain) >= 3:
+                    cls_method = f"{chain[-2]}.{tail}"
+                    if cls_method in tgt_syms:
+                        return tgt_syms[cls_method]
+                if tail in tgt_syms:
+                    return tgt_syms[tail]
+
+        if head in imported_symbols:
+            cls_sym_id = imported_symbols[head]
+            cand_method = f"{cls_sym_id}.{tail}"
+            for tgt_syms in module_symbols.values():
+                if cand_method in tgt_syms.values():
+                    return cand_method
+
+    if isinstance(subnode.func, ast.Attribute):
+        attr = subnode.func.attr
+        if attr in sym_map:
+            return sym_map[attr]
+    return None
+
+
+def _slugify_heading(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+    return slug or "section"
+
+
+_BACKTICK_INLINE_RE = re.compile(r"`([^`\n]+)`")
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+
+
+def _chunk_markdown_sections(rel_posix: str, content: str) -> list[dict[str, Any]]:
+    """Chunk a Markdown file into heading sections, ignoring fenced code blocks for headings."""
+    lines = content.splitlines()
+    if not lines:
+        return []
+
+    sections_raw: list[dict[str, Any]] = []
+    in_fence = False
+    fence_char = ""
+    curr_level = 0
+    curr_title = ""
+    curr_start = 1
+    curr_lines: list[str] = []
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+            elif marker[0] == fence_char:
+                in_fence = False
+                fence_char = ""
+            curr_lines.append(line)
+            continue
+
+        if not in_fence:
+            m = _MD_HEADING_RE.match(line)
+            if m:
+                if curr_lines and (curr_title or any(ln.strip() for ln in curr_lines)):
+                    sections_raw.append(
+                        {
+                            "level": curr_level,
+                            "title": curr_title or Path(rel_posix).stem,
+                            "start_line": curr_start,
+                            "end_line": idx - 1,
+                            "lines": curr_lines,
+                        }
+                    )
+                curr_level = len(m.group(1))
+                curr_title = m.group(2).strip()
+                curr_start = idx
+                curr_lines = [line]
+                continue
+
+        curr_lines.append(line)
+
+    if curr_lines and (curr_title or any(ln.strip() for ln in curr_lines)):
+        sections_raw.append(
+            {
+                "level": curr_level or 1,
+                "title": curr_title or Path(rel_posix).stem,
+                "start_line": curr_start,
+                "end_line": len(lines),
+                "lines": curr_lines,
+            }
+        )
+
+    slug_counts: dict[str, int] = {}
+    results: list[dict[str, Any]] = []
+    for sec in sections_raw:
+        base_slug = _slugify_heading(sec["title"])
+        count = slug_counts.get(base_slug, 0)
+        slug_counts[base_slug] = count + 1
+        slug = base_slug if count == 0 else f"{base_slug}-{count}"
+        sec_text = "\n".join(sec["lines"])
+
+        refs: list[str] = []
+        seen_refs: set[str] = set()
+        sec_in_fence = False
+        sec_fence_char = ""
+        for sl in sec["lines"]:
+            s_strip = sl.lstrip()
+            if s_strip.startswith("```") or s_strip.startswith("~~~"):
+                marker = s_strip[:3]
+                if not sec_in_fence:
+                    sec_in_fence = True
+                    sec_fence_char = marker[0]
+                elif marker[0] == sec_fence_char:
+                    sec_in_fence = False
+                    sec_fence_char = ""
+                continue
+            if sec_in_fence:
+                continue
+            for match in _BACKTICK_INLINE_RE.finditer(sl):
+                token = match.group(1).strip()
+                if token and token not in seen_refs:
+                    seen_refs.add(token)
+                    refs.append(token)
+
+        cli_refs = [
+            r for r in refs if " " in r and not r.startswith("def ") and not r.startswith("class ")
+        ]
+        results.append(
+            {
+                "id": f"doc:{rel_posix}#{slug}",
+                "heading_level": sec["level"],
+                "heading_text": sec["title"],
+                "slug": slug,
+                "start_line": sec["start_line"],
+                "end_line": sec["end_line"],
+                "body_sha256": hashlib.sha256(sec_text.encode("utf-8")).hexdigest(),
+                "token_estimate": max(1, len(sec_text) // 4),
+                "backtick_refs": refs,
+                "cli_refs": cli_refs,
+            }
+        )
+    return results
+
+
+def _build_graph_lookups(
+    graph: ArchitectureGraph,
+) -> tuple[dict[str, str], dict[str, list[str]], dict[str, str]]:
+    """Build (file_lookup, symbol_lookup, mod_lookup) from nodes in an ArchitectureGraph."""
+    file_lookup: dict[str, str] = {}
+    symbol_lookup: dict[str, list[str]] = {}
+    mod_lookup: dict[str, str] = {}
+
+    for n in graph.nodes():
+        if n.kind == NodeKind.FILE:
+            norm = n.path.replace("\\", "/")
+            if norm:
+                file_lookup[norm] = n.id
+            if n.name and n.name not in file_lookup:
+                file_lookup[n.name] = n.id
+        elif n.kind == NodeKind.MODULE:
+            if n.name:
+                mod_lookup[n.name] = n.id
+            mod_lookup[n.id.removeprefix("mod:")] = n.id
+        elif n.kind == NodeKind.SYMBOL:
+            symbol_lookup.setdefault(n.id, []).append(n.id)
+            stripped_id = n.id.removeprefix("sym:")
+            symbol_lookup.setdefault(stripped_id, []).append(n.id)
+            if n.name:
+                symbol_lookup.setdefault(n.name, []).append(n.id)
+                short = n.name.split(".")[-1]
+                if short != n.name:
+                    symbol_lookup.setdefault(short, []).append(n.id)
+
+    return file_lookup, symbol_lookup, mod_lookup
+
+
+def _resolve_doc_links_for_section(
+    section_node: Node,
+    file_lookup: dict[str, str],
+    symbol_lookup: dict[str, list[str]],
+    mod_lookup: dict[str, str],
+) -> list[Edge]:
+    edges: list[Edge] = []
+    seen_targets: set[str] = set()
+    for ref in section_node.metadata.get("backtick_refs", []):
+        clean = ref.strip()
+        if not clean:
+            continue
+        norm_path = clean.replace("\\", "/").lstrip("./")
+        if norm_path in file_lookup:
+            tgt = file_lookup[norm_path]
+            if tgt not in seen_targets:
+                seen_targets.add(tgt)
+                edges.append(
+                    Edge(
+                        source=section_node.id,
+                        target=tgt,
+                        kind=EdgeKind.DOCUMENTS,
+                        metadata={"ref": ref, "ref_type": "file"},
+                    )
+                )
+            continue
+
+        sym_clean = clean[:-2] if clean.endswith("()") else clean
+        if sym_clean in symbol_lookup:
+            for tgt in symbol_lookup[sym_clean]:
+                if tgt not in seen_targets:
+                    seen_targets.add(tgt)
+                    edges.append(
+                        Edge(
+                            source=section_node.id,
+                            target=tgt,
+                            kind=EdgeKind.DOCUMENTS,
+                            metadata={"ref": ref, "ref_type": "symbol"},
+                        )
+                    )
+            continue
+
+        if sym_clean in mod_lookup:
+            tgt = mod_lookup[sym_clean]
+            if tgt not in seen_targets:
+                seen_targets.add(tgt)
+                edges.append(
+                    Edge(
+                        source=section_node.id,
+                        target=tgt,
+                        kind=EdgeKind.DOCUMENTS,
+                        metadata={"ref": ref, "ref_type": "module"},
+                    )
+                )
+
+    return edges
+
+
+def build_codebase_graph(
+    project_root: Path | str,
+    include_tests: bool = False,
+    *,
+    include_docs: bool = True,
+) -> ArchitectureGraph:
+    """Deterministically extract base architecture, SBOM, modules, symbols, and doc sections."""
+    root = Path(project_root).resolve()
+    graph = ArchitectureGraph()
+
+    # 1. Parse SBOM / External Dependencies from pyproject.toml
+    pyproject_path = root / "pyproject.toml"
+    if pyproject_path.is_file():
+        try:
+            with open(pyproject_path, "rb") as f:
+                pyproj = tomllib.load(f)
+            project_info = pyproj.get("project", {})
+            p_name = project_info.get("name", root.name)
+            p_version = project_info.get("version", "0.1.0")
+
+            graph.add_node(
+                Node(
+                    id=f"pkg:{p_name}",
+                    kind=NodeKind.PACKAGE,
+                    name=p_name,
+                    path="pyproject.toml",
+                    metadata={"version": p_version, "role": "root_project"},
+                )
+            )
+
+            deps = project_info.get("dependencies", [])
+            for dep_str in deps:
+                dep_name = re.split(r"[><=~!]", dep_str)[0].strip()
+                if dep_name:
+                    pkg_id = f"pkg:{dep_name}"
+                    graph.add_node(
+                        Node(
+                            id=pkg_id,
+                            kind=NodeKind.PACKAGE,
+                            name=dep_name,
+                            metadata={"spec": dep_str, "type": "runtime"},
+                        )
+                    )
+                    graph.add_edge(
+                        Edge(
+                            source=f"pkg:{p_name}",
+                            target=pkg_id,
+                            kind=EdgeKind.DEPENDS_ON,
+                        )
+                    )
+
+            opt_deps = project_info.get("optional-dependencies", {})
+            for group, group_deps in opt_deps.items():
+                for dep_str in group_deps:
+                    dep_name = re.split(r"[><=~!]", dep_str)[0].strip()
+                    if dep_name:
+                        pkg_id = f"pkg:{dep_name}"
+                        graph.add_node(
+                            Node(
+                                id=pkg_id,
+                                kind=NodeKind.PACKAGE,
+                                name=dep_name,
+                                metadata={"spec": dep_str, "type": f"optional:{group}"},
+                            )
+                        )
+        except (tomllib.TOMLDecodeError, OSError):
+            pass
+
+    # 2. Walk Python files and parse AST
+    py_files: list[Path] = []
+    for p in root.rglob("*.py"):
+        rel_parts = p.relative_to(root).parts
+        if any(part in _EXCLUDED_DIRS for part in rel_parts):
+            continue
+        if not include_tests and (rel_parts[0] in ("tests", "test") or p.name.startswith("test_")):
+            continue
+        py_files.append(p)
 
     # Pass 1: Discover files, index module names, parse AST
     mod_index: dict[str, str] = {}
-    parsed_files: list[tuple[Path, str, str, list[str], ast.AST]] = []
+    parsed_files: list[tuple[Path, str, str, list[str], list[str], ast.AST]] = []
 
     for p in py_files:
         rel_posix = p.relative_to(root).as_posix()
@@ -1020,15 +1676,7 @@ def build_codebase_graph(
             )
         )
 
-        # Dotted module name
-        parts = list(p.relative_to(root).parts)
-        if parts[0] == "src":
-            parts = parts[1:]
-        if parts[-1].endswith(".py"):
-            parts[-1] = parts[-1][:-3]
-        if parts[-1] == "__init__":
-            parts = parts[:-1]
-        module_name = ".".join(parts)
+        module_name, parts = _dotted_module_from_rel_posix(rel_posix)
         module_id = f"mod:{module_name}" if module_name else f"mod:{p.stem}"
 
         graph.add_node(
@@ -1047,18 +1695,18 @@ def build_codebase_graph(
         try:
             content = p.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(content, filename=str(p))
-            parsed_files.append((p, rel_posix, module_id, parts, tree))
+            parsed_files.append((p, rel_posix, module_id, parts, content.splitlines(), tree))
         except (SyntaxError, OSError):
             continue
 
-    # Pass 2: Register Classes, Methods, and Functions
+    # Pass 2: Register Classes, Methods, and Functions with rich metadata
     module_symbols: dict[str, dict[str, str]] = {}
 
-    for p, rel_posix, module_id, parts, tree in parsed_files:
+    for p, rel_posix, module_id, parts, lines, tree in parsed_files:
         module_name = ".".join(parts) if parts else p.stem
         sym_map = module_symbols.setdefault(module_id, {})
 
-        for item in tree.body:
+        for item in getattr(tree, "body", []):
             if isinstance(item, ast.ClassDef):
                 sym_id = f"sym:{module_name}.{item.name}" if module_name else f"sym:{item.name}"
                 bases = [ast.unparse(b) for b in item.bases]
@@ -1068,7 +1716,11 @@ def build_codebase_graph(
                         kind=NodeKind.SYMBOL,
                         name=item.name,
                         path=rel_posix,
-                        metadata={"symbol_type": "class", "bases": bases, "line": item.lineno},
+                        metadata=_build_symbol_metadata(
+                            item,
+                            lines,
+                            {"symbol_type": "class", "bases": bases},
+                        ),
                     )
                 )
                 graph.add_edge(Edge(source=module_id, target=sym_id, kind=EdgeKind.DEFINES))
@@ -1083,7 +1735,11 @@ def build_codebase_graph(
                                 kind=NodeKind.SYMBOL,
                                 name=f"{item.name}.{m.name}",
                                 path=rel_posix,
-                                metadata={"symbol_type": "method", "line": m.lineno},
+                                metadata=_build_symbol_metadata(
+                                    m,
+                                    lines,
+                                    {"symbol_type": "method"},
+                                ),
                             )
                         )
                         graph.add_edge(Edge(source=sym_id, target=method_id, kind=EdgeKind.DEFINES))
@@ -1097,156 +1753,36 @@ def build_codebase_graph(
                         kind=NodeKind.SYMBOL,
                         name=item.name,
                         path=rel_posix,
-                        metadata={"symbol_type": "function", "line": item.lineno},
+                        metadata=_build_symbol_metadata(
+                            item,
+                            lines,
+                            {"symbol_type": "function"},
+                        ),
                     )
                 )
                 graph.add_edge(Edge(source=module_id, target=sym_id, kind=EdgeKind.DEFINES))
                 sym_map[item.name] = sym_id
 
-    # Pass 3: Extract Inter-Module Imports and Symbol Calls
-    def _is_type_checking_guard(test_node: ast.AST) -> bool:
-        if isinstance(test_node, ast.Name) and test_node.id == "TYPE_CHECKING":
-            return True
-        if isinstance(test_node, ast.Attribute) and test_node.attr == "TYPE_CHECKING":
-            return True
-        return isinstance(test_node, ast.Constant) and test_node.value is False
-
-    def _iter_import_nodes(stmts: list[ast.stmt], *, in_func: bool = False):
-        for stmt in stmts:
-            if isinstance(stmt, ast.Import | ast.ImportFrom):
-                yield stmt, in_func
-            elif isinstance(stmt, ast.If):
-                if not _is_type_checking_guard(stmt.test):
-                    yield from _iter_import_nodes(stmt.body, in_func=in_func)
-                yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
-            elif isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
-                yield from _iter_import_nodes(stmt.body, in_func=True)
-            elif isinstance(stmt, ast.ClassDef):
-                yield from _iter_import_nodes(stmt.body, in_func=in_func)
-            elif isinstance(stmt, ast.With | ast.AsyncWith | ast.For | ast.AsyncFor | ast.While):
-                yield from _iter_import_nodes(stmt.body, in_func=in_func)
-                if hasattr(stmt, "orelse") and stmt.orelse:
-                    yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
-            elif isinstance(stmt, ast.Try):
-                yield from _iter_import_nodes(stmt.body, in_func=in_func)
-                for h in stmt.handlers:
-                    yield from _iter_import_nodes(h.body, in_func=in_func)
-                yield from _iter_import_nodes(stmt.orelse, in_func=in_func)
-                yield from _iter_import_nodes(stmt.finalbody, in_func=in_func)
-
-    for p, rel_posix, module_id, parts, tree in parsed_files:
+    # Pass 3: Extract Inter-Module Imports and Intra/Cross-Module Symbol Calls
+    for p, _rel_posix, module_id, parts, _lines, tree in parsed_files:
         module_name = ".".join(parts) if parts else p.stem
         sym_map = module_symbols.get(module_id, {})
 
-        # Imports (excluding TYPE_CHECKING blocks; tag function-local imports as lazy)
-        for node, is_lazy in _iter_import_nodes(getattr(tree, "body", [])):
-            edge_meta = {"lazy": True} if is_lazy else {}
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imp_name = alias.name
-                    top_name = imp_name.split(".")[0]
-                    if imp_name in mod_index:
-                        tgt = mod_index[imp_name]
-                        if tgt != module_id:
-                            graph.add_edge(
-                                Edge(
-                                    source=module_id,
-                                    target=tgt,
-                                    kind=EdgeKind.IMPORTS,
-                                    metadata=edge_meta,
-                                )
-                            )
-                    elif top_name in mod_index:
-                        tgt = mod_index[top_name]
-                        if tgt != module_id:
-                            graph.add_edge(
-                                Edge(
-                                    source=module_id,
-                                    target=tgt,
-                                    kind=EdgeKind.IMPORTS,
-                                    metadata=edge_meta,
-                                )
-                            )
-                    elif not is_stdlib(top_name):
-                        target_pkg = f"pkg:{top_name}"
-                        if not graph.has_node(target_pkg):
-                            graph.add_node(
-                                Node(
-                                    id=target_pkg,
-                                    kind=NodeKind.PACKAGE,
-                                    name=top_name,
-                                    metadata={"type": "external"},
-                                )
-                            )
-                        graph.add_edge(
-                            Edge(
-                                source=module_id,
-                                target=target_pkg,
-                                kind=EdgeKind.IMPORTS,
-                                metadata=edge_meta,
-                            )
-                        )
+        imp_edges, pkg_nodes, imported_symbols, imported_modules = _resolve_module_imports(
+            p=p,
+            module_id=module_id,
+            parts=parts,
+            tree=tree,
+            mod_index=mod_index,
+            module_symbols=module_symbols,
+        )
+        for pkg_node in pkg_nodes:
+            if not graph.has_node(pkg_node.id):
+                graph.add_node(pkg_node)
+        for edge in imp_edges:
+            graph.add_edge(edge)
 
-            elif isinstance(node, ast.ImportFrom):
-                resolved_mod = None
-                if node.level > 0:
-                    pkg_parts = parts if p.stem == "__init__" else (parts[:-1] if parts else parts)
-                    up_levels = node.level - 1
-                    if up_levels <= len(pkg_parts):
-                        base_parts = pkg_parts[: len(pkg_parts) - up_levels]
-                        if node.module:
-                            resolved_mod = ".".join(base_parts + node.module.split("."))
-                        else:
-                            resolved_mod = ".".join(base_parts)
-                elif node.module:
-                    resolved_mod = node.module
-
-                if resolved_mod:
-                    top_name = resolved_mod.split(".")[0]
-                    if resolved_mod in mod_index:
-                        tgt = mod_index[resolved_mod]
-                        if tgt != module_id:
-                            graph.add_edge(
-                                Edge(
-                                    source=module_id,
-                                    target=tgt,
-                                    kind=EdgeKind.IMPORTS,
-                                    metadata=edge_meta,
-                                )
-                            )
-                    elif top_name in mod_index:
-                        tgt = mod_index[top_name]
-                        if tgt != module_id:
-                            graph.add_edge(
-                                Edge(
-                                    source=module_id,
-                                    target=tgt,
-                                    kind=EdgeKind.IMPORTS,
-                                    metadata=edge_meta,
-                                )
-                            )
-                    elif not is_stdlib(top_name):
-                        target_pkg = f"pkg:{top_name}"
-                        if not graph.has_node(target_pkg):
-                            graph.add_node(
-                                Node(
-                                    id=target_pkg,
-                                    kind=NodeKind.PACKAGE,
-                                    name=top_name,
-                                    metadata={"type": "external"},
-                                )
-                            )
-                        graph.add_edge(
-                            Edge(
-                                source=module_id,
-                                target=target_pkg,
-                                kind=EdgeKind.IMPORTS,
-                                metadata=edge_meta,
-                            )
-                        )
-
-        # Calls extraction
-        for item in tree.body:
+        for item in getattr(tree, "body", []):
             if isinstance(item, ast.ClassDef):
                 for m in item.body:
                     if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -1257,37 +1793,90 @@ def build_codebase_graph(
                         )
                         for subnode in ast.walk(m):
                             if isinstance(subnode, ast.Call):
-                                callee = None
-                                if isinstance(subnode.func, ast.Name):
-                                    callee = subnode.func.id
-                                elif isinstance(subnode.func, ast.Attribute):
-                                    callee = subnode.func.attr
-                                if callee and callee in sym_map:
-                                    target_sym = sym_map[callee]
-                                    if target_sym != method_id:
-                                        graph.add_edge(
-                                            Edge(
-                                                source=method_id,
-                                                target=target_sym,
-                                                kind=EdgeKind.CALLS,
-                                            )
+                                target_sym = _resolve_call_target(
+                                    subnode=subnode,
+                                    class_name=item.name,
+                                    sym_map=sym_map,
+                                    imported_symbols=imported_symbols,
+                                    imported_modules=imported_modules,
+                                    mod_index=mod_index,
+                                    module_symbols=module_symbols,
+                                )
+                                if target_sym and target_sym != method_id:
+                                    graph.add_edge(
+                                        Edge(
+                                            source=method_id,
+                                            target=target_sym,
+                                            kind=EdgeKind.CALLS,
                                         )
+                                    )
 
             elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                 func_id = f"sym:{module_name}.{item.name}" if module_name else f"sym:{item.name}"
                 for subnode in ast.walk(item):
                     if isinstance(subnode, ast.Call):
-                        callee = None
-                        if isinstance(subnode.func, ast.Name):
-                            callee = subnode.func.id
-                        elif isinstance(subnode.func, ast.Attribute):
-                            callee = subnode.func.attr
-                        if callee and callee in sym_map:
-                            target_sym = sym_map[callee]
-                            if target_sym != func_id:
-                                graph.add_edge(
-                                    Edge(source=func_id, target=target_sym, kind=EdgeKind.CALLS)
-                                )
+                        target_sym = _resolve_call_target(
+                            subnode=subnode,
+                            class_name=None,
+                            sym_map=sym_map,
+                            imported_symbols=imported_symbols,
+                            imported_modules=imported_modules,
+                            mod_index=mod_index,
+                            module_symbols=module_symbols,
+                        )
+                        if target_sym and target_sym != func_id:
+                            graph.add_edge(
+                                Edge(source=func_id, target=target_sym, kind=EdgeKind.CALLS)
+                            )
+
+    # Pass 4: Markdown heading chunker + backticked symbol/path/CLI extractor
+    if include_docs:
+        md_files: list[Path] = []
+        for p in root.rglob("*.md"):
+            rel_parts = p.relative_to(root).parts
+            if any(part in _EXCLUDED_DIRS for part in rel_parts):
+                continue
+            md_files.append(p)
+
+        file_lookup, symbol_lookup, mod_lookup = _build_graph_lookups(graph)
+        doc_file_contents: list[tuple[str, str]] = []
+        for p in md_files:
+            rel_posix = p.relative_to(root).as_posix()
+            file_id = f"file:{rel_posix}"
+            graph.add_node(Node(id=file_id, kind=NodeKind.FILE, name=p.name, path=rel_posix))
+            file_lookup[rel_posix] = file_id
+            file_lookup.setdefault(p.name, file_id)
+            try:
+                content = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            doc_file_contents.append((rel_posix, content))
+
+        for rel_posix, content in doc_file_contents:
+            file_id = f"file:{rel_posix}"
+            for sec in _chunk_markdown_sections(rel_posix, content):
+                sec_node = Node(
+                    id=sec["id"],
+                    kind=NodeKind.DOC_SECTION,
+                    name=sec["heading_text"],
+                    path=rel_posix,
+                    metadata={
+                        "heading_level": sec["heading_level"],
+                        "slug": sec["slug"],
+                        "start_line": sec["start_line"],
+                        "end_line": sec["end_line"],
+                        "body_sha256": sec["body_sha256"],
+                        "token_estimate": sec["token_estimate"],
+                        "backtick_refs": sec["backtick_refs"],
+                        "cli_refs": sec["cli_refs"],
+                    },
+                )
+                graph.add_node(sec_node)
+                graph.add_edge(Edge(source=file_id, target=sec_node.id, kind=EdgeKind.DEFINES))
+                for doc_edge in _resolve_doc_links_for_section(
+                    sec_node, file_lookup, symbol_lookup, mod_lookup
+                ):
+                    graph.add_edge(doc_edge)
 
     return graph
 
@@ -1491,3 +2080,943 @@ def build_epic_graph(epic_status: dict[str, Any]) -> ArchitectureGraph:
             )
 
     return graph
+
+
+def find_stale_docs_for_symbols(
+    graph: ArchitectureGraph,
+    changed_symbols: Iterable[str],
+) -> list[dict[str, Any]]:
+    """Return DOC_SECTION records linked via DOCUMENTS edges to changed or missing symbols."""
+    changed_norm: set[str] = set()
+    for sym in changed_symbols:
+        clean = str(sym).strip()
+        if not clean:
+            continue
+        changed_norm.add(clean)
+        changed_norm.add(clean.removesuffix("()"))
+        stripped = clean.removeprefix("sym:").removesuffix("()")
+        changed_norm.add(stripped)
+
+    stale: list[dict[str, Any]] = []
+    for doc_node in graph.nodes(NodeKind.DOC_SECTION):
+        matched_targets: set[str] = set()
+        reasons: set[str] = set()
+
+        for edge in graph.get_edges(source=doc_node.id, kind=EdgeKind.DOCUMENTS):
+            tgt_id = edge.target
+            tgt_node = graph.get_node(tgt_id)
+            tgt_name = tgt_node.name if tgt_node else tgt_id
+            tgt_short = tgt_name.split(".")[-1]
+            tgt_stripped = tgt_id.removeprefix("sym:").removeprefix("file:").removeprefix("mod:")
+
+            candidates = {tgt_id, tgt_name, tgt_short, tgt_stripped}
+            if candidates & changed_norm:
+                matched_targets.add(tgt_id)
+                reasons.add("changed_symbol")
+
+            is_missing = (
+                tgt_node is None
+                or bool(tgt_node.metadata.get("missing"))
+                or (
+                    tgt_node.kind == NodeKind.SYMBOL
+                    and not tgt_node.path
+                    and not graph.get_edges(target=tgt_id, kind=EdgeKind.DEFINES)
+                )
+            )
+            if is_missing:
+                matched_targets.add(tgt_id)
+                reasons.add("missing_symbol")
+
+        if reasons:
+            stale.append(
+                {
+                    "doc_id": doc_node.id,
+                    "name": doc_node.name,
+                    "path": doc_node.path,
+                    "start_line": doc_node.metadata.get("start_line"),
+                    "end_line": doc_node.metadata.get("end_line"),
+                    "matched_targets": sorted(matched_targets),
+                    "reasons": sorted(reasons),
+                }
+            )
+
+    stale.sort(key=lambda d: (str(d["path"]), int(d["start_line"] or 0), str(d["doc_id"])))
+    return stale
+
+
+_CODE_GRAPH_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS code_graph_files (
+    file_path TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    file_kind TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS code_graph_nodes (
+    node_id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    metadata_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cgn_file ON code_graph_nodes(file_path);
+
+CREATE TABLE IF NOT EXISTS code_graph_edges (
+    source TEXT NOT NULL,
+    target TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    PRIMARY KEY (source, target, kind, file_path)
+);
+CREATE INDEX IF NOT EXISTS idx_cge_file ON code_graph_edges(file_path);
+
+CREATE TABLE IF NOT EXISTS code_graph_slices (
+    slice_key TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
+    graph_sha TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+def _is_shared_fs_path(path: Path) -> bool:
+    if os.environ.get("BLACK_STORAGE_MODE", "").strip().lower() == "shared":
+        return True
+    raw = str(path)
+    return raw.startswith("\\\\") or raw.startswith("//")
+
+
+class CodeGraphCache:
+    """Content-addressed incremental SQLite cache for codebase, call, and markdown graphs."""
+
+    def __init__(
+        self,
+        project_root: Path | str,
+        db_path: Path | str | None = None,
+        *,
+        include_tests: bool = False,
+        include_docs: bool = True,
+    ) -> None:
+        self.project_root = Path(project_root).resolve()
+        self.db_path = (
+            Path(db_path).resolve()
+            if db_path is not None
+            else (self.project_root / ".auracode" / "graph.db")
+        )
+        self.include_tests = include_tests
+        self.include_docs = include_docs
+        self.journal_mode = "TRUNCATE" if _is_shared_fs_path(self.db_path) else "WAL"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    @contextmanager
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if write and conn.in_transaction:
+                conn.execute("COMMIT")
+        except Exception:
+            if write and conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            raise
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._connect(write=False) as conn:
+            conn.execute(f"PRAGMA journal_mode = {self.journal_mode}")
+            conn.executescript(_CODE_GRAPH_SCHEMA_SQL)
+
+    def _discover_files(self) -> dict[str, tuple[Path, str, str, int]]:
+        """Discover tracked files -> {rel_posix: (abs_path, file_kind, sha256, mtime_ns)}."""
+        discovered: dict[str, tuple[Path, str, str, int]] = {}
+
+        pyproject = self.project_root / "pyproject.toml"
+        if pyproject.is_file():
+            try:
+                stat = pyproject.stat()
+                digest = hashlib.sha256(pyproject.read_bytes()).hexdigest()
+                discovered["pyproject.toml"] = (pyproject, "manifest", digest, stat.st_mtime_ns)
+            except OSError:
+                pass
+
+        for p in self.project_root.rglob("*.py"):
+            rel_parts = p.relative_to(self.project_root).parts
+            if any(part in _EXCLUDED_DIRS for part in rel_parts):
+                continue
+            if not self.include_tests and (
+                rel_parts[0] in ("tests", "test") or p.name.startswith("test_")
+            ):
+                continue
+            try:
+                stat = p.stat()
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                discovered[p.relative_to(self.project_root).as_posix()] = (
+                    p,
+                    "python",
+                    digest,
+                    stat.st_mtime_ns,
+                )
+            except OSError:
+                continue
+
+        if self.include_docs:
+            for p in self.project_root.rglob("*.md"):
+                rel_parts = p.relative_to(self.project_root).parts
+                if any(part in _EXCLUDED_DIRS for part in rel_parts):
+                    continue
+                try:
+                    stat = p.stat()
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                    discovered[p.relative_to(self.project_root).as_posix()] = (
+                        p,
+                        "markdown",
+                        digest,
+                        stat.st_mtime_ns,
+                    )
+                except OSError:
+                    continue
+
+        return discovered
+
+    def update(self, *, force: bool = False) -> dict[str, Any]:
+        """Incrementally update SQLite graph tables, skipping unchanged files via sha256."""
+        current_files = self._discover_files()
+        with self._connect(write=False) as conn:
+            rows = conn.execute("SELECT file_path, sha256 FROM code_graph_files").fetchall()
+        existing_shas = {str(r["file_path"]): str(r["sha256"]) for r in rows}
+
+        deleted = sorted(set(existing_shas) - set(current_files))
+        added = sorted(set(current_files) - set(existing_shas))
+        dirty = sorted(
+            fp
+            for fp in current_files
+            if fp in existing_shas and (force or existing_shas[fp] != current_files[fp][2])
+        )
+        skipped = sorted(
+            fp
+            for fp in current_files
+            if fp in existing_shas and not force and existing_shas[fp] == current_files[fp][2]
+        )
+
+        if not deleted and not added and not dirty:
+            return {
+                "skipped": skipped,
+                "added": [],
+                "updated": [],
+                "deleted": [],
+                "total_files": len(current_files),
+            }
+
+        now = datetime.now(UTC).isoformat()
+        stale_paths = sorted(set(deleted) | set(dirty))
+        recompute_paths = sorted(set(added) | set(dirty))
+
+        with self._connect(write=True) as conn:
+            for fp in stale_paths:
+                conn.execute("DELETE FROM code_graph_files WHERE file_path = ?", (fp,))
+                conn.execute("DELETE FROM code_graph_nodes WHERE file_path = ?", (fp,))
+                conn.execute("DELETE FROM code_graph_edges WHERE file_path = ?", (fp,))
+                conn.execute("DELETE FROM code_graph_slices WHERE file_path = ?", (fp,))
+
+            mod_index: dict[str, str] = {}
+            module_symbols: dict[str, dict[str, str]] = {}
+            file_lookup: dict[str, str] = {}
+            symbol_lookup: dict[str, list[str]] = {}
+            mod_lookup: dict[str, str] = {}
+
+            surviving_nodes = conn.execute(
+                "SELECT node_id, file_path, kind, name FROM code_graph_nodes"
+            ).fetchall()
+            for r in surviving_nodes:
+                nid = str(r["node_id"])
+                fpath = str(r["file_path"])
+                nkind = str(r["kind"])
+                nname = str(r["name"])
+                if nkind == NodeKind.FILE.value:
+                    file_lookup[fpath] = nid
+                    file_lookup.setdefault(nname, nid)
+                elif nkind == NodeKind.MODULE.value:
+                    mod_index[nname] = nid
+                    mod_lookup[nname] = nid
+                    mod_lookup[nid.removeprefix("mod:")] = nid
+                elif nkind == NodeKind.SYMBOL.value:
+                    symbol_lookup.setdefault(nid, []).append(nid)
+                    symbol_lookup.setdefault(nid.removeprefix("sym:"), []).append(nid)
+                    symbol_lookup.setdefault(nname, []).append(nid)
+                    short = nname.split(".")[-1]
+                    if short != nname:
+                        symbol_lookup.setdefault(short, []).append(nid)
+                    m_name, _ = _dotted_module_from_rel_posix(fpath)
+                    m_id = f"mod:{m_name}" if m_name else f"mod:{Path(fpath).stem}"
+                    module_symbols.setdefault(m_id, {})[nname] = nid
+
+            per_file_nodes: dict[str, list[Node]] = {fp: [] for fp in recompute_paths}
+            per_file_edges: dict[str, list[Edge]] = {fp: [] for fp in recompute_paths}
+
+            if "pyproject.toml" in recompute_paths:
+                ppath = current_files["pyproject.toml"][0]
+                try:
+                    with open(ppath, "rb") as f:
+                        pyproj = tomllib.load(f)
+                    project_info = pyproj.get("project", {})
+                    p_name = project_info.get("name", self.project_root.name)
+                    p_version = project_info.get("version", "0.1.0")
+                    root_pkg = Node(
+                        id=f"pkg:{p_name}",
+                        kind=NodeKind.PACKAGE,
+                        name=p_name,
+                        path="pyproject.toml",
+                        metadata={"version": p_version, "role": "root_project"},
+                    )
+                    per_file_nodes["pyproject.toml"].append(root_pkg)
+                    for dep_str in project_info.get("dependencies", []):
+                        dep_name = re.split(r"[><=~!]", dep_str)[0].strip()
+                        if dep_name:
+                            pkg_id = f"pkg:{dep_name}"
+                            per_file_nodes["pyproject.toml"].append(
+                                Node(
+                                    id=pkg_id,
+                                    kind=NodeKind.PACKAGE,
+                                    name=dep_name,
+                                    metadata={"spec": dep_str, "type": "runtime"},
+                                )
+                            )
+                            per_file_edges["pyproject.toml"].append(
+                                Edge(
+                                    source=f"pkg:{p_name}",
+                                    target=pkg_id,
+                                    kind=EdgeKind.DEPENDS_ON,
+                                )
+                            )
+                except (tomllib.TOMLDecodeError, OSError):
+                    pass
+
+            parsed_py: list[tuple[str, Path, str, list[str], list[str], ast.AST]] = []
+            for fp in recompute_paths:
+                abs_p, fkind, _sha, _mtime = current_files[fp]
+                if fkind != "python":
+                    continue
+                file_id = f"file:{fp}"
+                fnode = Node(id=file_id, kind=NodeKind.FILE, name=abs_p.name, path=fp)
+                per_file_nodes[fp].append(fnode)
+                file_lookup[fp] = file_id
+                file_lookup.setdefault(abs_p.name, file_id)
+
+                module_name, parts = _dotted_module_from_rel_posix(fp)
+                module_id = f"mod:{module_name}" if module_name else f"mod:{abs_p.stem}"
+                mnode = Node(
+                    id=module_id,
+                    kind=NodeKind.MODULE,
+                    name=module_name or abs_p.stem,
+                    path=fp,
+                )
+                per_file_nodes[fp].append(mnode)
+                per_file_edges[fp].append(
+                    Edge(source=file_id, target=module_id, kind=EdgeKind.DEFINES)
+                )
+                if module_name:
+                    mod_index[module_name] = module_id
+                    mod_lookup[module_name] = module_id
+                    mod_lookup[module_id.removeprefix("mod:")] = module_id
+
+                try:
+                    content = abs_p.read_text(encoding="utf-8", errors="replace")
+                    tree = ast.parse(content, filename=str(abs_p))
+                except (SyntaxError, OSError):
+                    continue
+
+                lines = content.splitlines()
+                parsed_py.append((fp, abs_p, module_id, parts, lines, tree))
+                mod_name = ".".join(parts) if parts else abs_p.stem
+                sym_map = module_symbols.setdefault(module_id, {})
+
+                for item in getattr(tree, "body", []):
+                    if isinstance(item, ast.ClassDef):
+                        sym_id = f"sym:{mod_name}.{item.name}" if mod_name else f"sym:{item.name}"
+                        bases = [ast.unparse(b) for b in item.bases]
+                        cnode = Node(
+                            id=sym_id,
+                            kind=NodeKind.SYMBOL,
+                            name=item.name,
+                            path=fp,
+                            metadata=_build_symbol_metadata(
+                                item, lines, {"symbol_type": "class", "bases": bases}
+                            ),
+                        )
+                        per_file_nodes[fp].append(cnode)
+                        per_file_edges[fp].append(
+                            Edge(source=module_id, target=sym_id, kind=EdgeKind.DEFINES)
+                        )
+                        sym_map[item.name] = sym_id
+                        symbol_lookup.setdefault(sym_id, []).append(sym_id)
+                        symbol_lookup.setdefault(sym_id.removeprefix("sym:"), []).append(sym_id)
+                        symbol_lookup.setdefault(item.name, []).append(sym_id)
+
+                        for m in item.body:
+                            if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef):
+                                method_id = f"{sym_id}.{m.name}"
+                                m_node = Node(
+                                    id=method_id,
+                                    kind=NodeKind.SYMBOL,
+                                    name=f"{item.name}.{m.name}",
+                                    path=fp,
+                                    metadata=_build_symbol_metadata(
+                                        m, lines, {"symbol_type": "method"}
+                                    ),
+                                )
+                                per_file_nodes[fp].append(m_node)
+                                per_file_edges[fp].append(
+                                    Edge(source=sym_id, target=method_id, kind=EdgeKind.DEFINES)
+                                )
+                                sym_map[f"{item.name}.{m.name}"] = method_id
+                                symbol_lookup.setdefault(method_id, []).append(method_id)
+                                symbol_lookup.setdefault(method_id.removeprefix("sym:"), []).append(
+                                    method_id
+                                )
+                                symbol_lookup.setdefault(f"{item.name}.{m.name}", []).append(
+                                    method_id
+                                )
+                                symbol_lookup.setdefault(m.name, []).append(method_id)
+
+                    elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                        sym_id = f"sym:{mod_name}.{item.name}" if mod_name else f"sym:{item.name}"
+                        f_node = Node(
+                            id=sym_id,
+                            kind=NodeKind.SYMBOL,
+                            name=item.name,
+                            path=fp,
+                            metadata=_build_symbol_metadata(
+                                item, lines, {"symbol_type": "function"}
+                            ),
+                        )
+                        per_file_nodes[fp].append(f_node)
+                        per_file_edges[fp].append(
+                            Edge(source=module_id, target=sym_id, kind=EdgeKind.DEFINES)
+                        )
+                        sym_map[item.name] = sym_id
+                        symbol_lookup.setdefault(sym_id, []).append(sym_id)
+                        symbol_lookup.setdefault(sym_id.removeprefix("sym:"), []).append(sym_id)
+                        symbol_lookup.setdefault(item.name, []).append(sym_id)
+
+            for fp, abs_p, module_id, parts, _lines, tree in parsed_py:
+                mod_name = ".".join(parts) if parts else abs_p.stem
+                sym_map = module_symbols.get(module_id, {})
+                imp_edges, pkg_nodes, imported_symbols, imported_modules = _resolve_module_imports(
+                    p=abs_p,
+                    module_id=module_id,
+                    parts=parts,
+                    tree=tree,
+                    mod_index=mod_index,
+                    module_symbols=module_symbols,
+                )
+                per_file_nodes[fp].extend(pkg_nodes)
+                per_file_edges[fp].extend(imp_edges)
+
+                for item in getattr(tree, "body", []):
+                    if isinstance(item, ast.ClassDef):
+                        for m in item.body:
+                            if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef):
+                                method_id = (
+                                    f"sym:{mod_name}.{item.name}.{m.name}"
+                                    if mod_name
+                                    else f"sym:{item.name}.{m.name}"
+                                )
+                                for subnode in ast.walk(m):
+                                    if isinstance(subnode, ast.Call):
+                                        target_sym = _resolve_call_target(
+                                            subnode=subnode,
+                                            class_name=item.name,
+                                            sym_map=sym_map,
+                                            imported_symbols=imported_symbols,
+                                            imported_modules=imported_modules,
+                                            mod_index=mod_index,
+                                            module_symbols=module_symbols,
+                                        )
+                                        if target_sym and target_sym != method_id:
+                                            per_file_edges[fp].append(
+                                                Edge(
+                                                    source=method_id,
+                                                    target=target_sym,
+                                                    kind=EdgeKind.CALLS,
+                                                )
+                                            )
+                    elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                        func_id = f"sym:{mod_name}.{item.name}" if mod_name else f"sym:{item.name}"
+                        for subnode in ast.walk(item):
+                            if isinstance(subnode, ast.Call):
+                                target_sym = _resolve_call_target(
+                                    subnode=subnode,
+                                    class_name=None,
+                                    sym_map=sym_map,
+                                    imported_symbols=imported_symbols,
+                                    imported_modules=imported_modules,
+                                    mod_index=mod_index,
+                                    module_symbols=module_symbols,
+                                )
+                                if target_sym and target_sym != func_id:
+                                    per_file_edges[fp].append(
+                                        Edge(
+                                            source=func_id,
+                                            target=target_sym,
+                                            kind=EdgeKind.CALLS,
+                                        )
+                                    )
+
+            md_contents: list[tuple[str, str]] = []
+            for fp in recompute_paths:
+                abs_p, fkind, _sha, _mtime = current_files[fp]
+                if fkind != "markdown":
+                    continue
+                file_id = f"file:{fp}"
+                per_file_nodes[fp].append(
+                    Node(id=file_id, kind=NodeKind.FILE, name=abs_p.name, path=fp)
+                )
+                file_lookup[fp] = file_id
+                file_lookup.setdefault(abs_p.name, file_id)
+                try:
+                    md_contents.append((fp, abs_p.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    continue
+
+            for fp, content in md_contents:
+                file_id = f"file:{fp}"
+                for sec in _chunk_markdown_sections(fp, content):
+                    sec_node = Node(
+                        id=sec["id"],
+                        kind=NodeKind.DOC_SECTION,
+                        name=sec["heading_text"],
+                        path=fp,
+                        metadata={
+                            "heading_level": sec["heading_level"],
+                            "slug": sec["slug"],
+                            "start_line": sec["start_line"],
+                            "end_line": sec["end_line"],
+                            "body_sha256": sec["body_sha256"],
+                            "token_estimate": sec["token_estimate"],
+                            "backtick_refs": sec["backtick_refs"],
+                            "cli_refs": sec["cli_refs"],
+                        },
+                    )
+                    per_file_nodes[fp].append(sec_node)
+                    per_file_edges[fp].append(
+                        Edge(source=file_id, target=sec_node.id, kind=EdgeKind.DEFINES)
+                    )
+                    per_file_edges[fp].extend(
+                        _resolve_doc_links_for_section(
+                            sec_node, file_lookup, symbol_lookup, mod_lookup
+                        )
+                    )
+
+            for fp in recompute_paths:
+                _abs_p, fkind, sha, mtime_ns = current_files[fp]
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO code_graph_files
+                        (file_path, sha256, mtime_ns, file_kind, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (fp, sha, mtime_ns, fkind, now),
+                )
+
+                seen_nids: set[str] = set()
+                dedup_nodes: list[Node] = []
+                for n in per_file_nodes[fp]:
+                    if n.id in seen_nids:
+                        continue
+                    seen_nids.add(n.id)
+                    dedup_nodes.append(n)
+                    n_kind = n.kind.value if isinstance(n.kind, NodeKind) else str(n.kind)
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO code_graph_nodes
+                            (node_id, file_path, kind, name, metadata_json)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (n.id, fp, n_kind, n.name, json.dumps(n.metadata, sort_keys=True)),
+                    )
+
+                seen_ekeys: set[tuple[str, str, str]] = set()
+                dedup_edges: list[Edge] = []
+                for e in per_file_edges[fp]:
+                    e_kind = e.kind.value if isinstance(e.kind, EdgeKind) else str(e.kind)
+                    ekey = (e.source, e.target, e_kind)
+                    if ekey in seen_ekeys:
+                        continue
+                    seen_ekeys.add(ekey)
+                    dedup_edges.append(e)
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO code_graph_edges
+                            (source, target, kind, file_path, metadata_json)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (
+                            e.source,
+                            e.target,
+                            e_kind,
+                            fp,
+                            json.dumps(e.metadata, sort_keys=True),
+                        ),
+                    )
+
+                slice_payload = {
+                    "file_path": fp,
+                    "nodes": [n.to_dict() for n in dedup_nodes],
+                    "edges": [e.to_dict() for e in dedup_edges],
+                }
+                payload_json = json.dumps(slice_payload, sort_keys=True)
+                slice_sha = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO code_graph_slices
+                        (slice_key, file_path, graph_sha, payload_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (f"file:{fp}", fp, slice_sha, payload_json, now),
+                )
+
+        return {
+            "skipped": skipped,
+            "added": added,
+            "updated": dirty,
+            "deleted": deleted,
+            "total_files": len(current_files),
+        }
+
+    def load_graph(self) -> ArchitectureGraph:
+        """Reconstruct an ArchitectureGraph from the cached SQLite tables."""
+        graph = ArchitectureGraph()
+        with self._connect(write=False) as conn:
+            node_rows = conn.execute(
+                "SELECT node_id, file_path, kind, name, metadata_json FROM code_graph_nodes"
+            ).fetchall()
+            edge_rows = conn.execute(
+                "SELECT source, target, kind, metadata_json FROM code_graph_edges"
+            ).fetchall()
+
+        for r in node_rows:
+            graph.add_node(
+                Node.from_dict(
+                    {
+                        "id": r["node_id"],
+                        "kind": r["kind"],
+                        "name": r["name"],
+                        "path": r["file_path"],
+                        "metadata": json.loads(r["metadata_json"]),
+                    }
+                )
+            )
+        for r in edge_rows:
+            graph.add_edge(
+                Edge.from_dict(
+                    {
+                        "source": r["source"],
+                        "target": r["target"],
+                        "kind": r["kind"],
+                        "metadata": json.loads(r["metadata_json"]),
+                    }
+                )
+            )
+        return graph
+
+    def impact_for_paths(
+        self,
+        paths: Iterable[Path | str],
+        max_hops: int = 2,
+    ) -> dict[str, Any]:
+        """Compute bounded-hop impact set and stale doc sections for changed file paths."""
+        with self._connect(write=False) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM code_graph_files").fetchone()[0]
+        if count == 0:
+            self.update()
+
+        graph = self.load_graph()
+        norm_paths: list[str] = []
+        for raw_p in paths:
+            p_obj = Path(raw_p)
+            if p_obj.is_absolute():
+                try:
+                    rel = p_obj.resolve().relative_to(self.project_root).as_posix()
+                except ValueError:
+                    rel = p_obj.as_posix()
+            else:
+                rel = str(raw_p).replace("\\", "/").lstrip("./")
+            if rel and rel not in norm_paths:
+                norm_paths.append(rel)
+
+        norm_set = set(norm_paths)
+        seed_ids: set[str] = {n.id for n in graph.nodes() if n.path.replace("\\", "/") in norm_set}
+
+        for sid in list(seed_ids):
+            for nid in graph.find_reachable([sid], edge_kinds=[EdgeKind.DEFINES]):
+                seed_ids.add(nid)
+
+        traverse_kinds = {
+            EdgeKind.CALLS.value,
+            EdgeKind.IMPORTS.value,
+            EdgeKind.DOCUMENTS.value,
+            EdgeKind.TESTS.value,
+            EdgeKind.DEPENDS_ON.value,
+            EdgeKind.DEFINES.value,
+            EdgeKind.OWNED_BY_TG.value,
+        }
+
+        visited: set[str] = set(seed_ids)
+        queue: deque[tuple[str, int]] = deque((sid, 0) for sid in sorted(seed_ids))
+
+        while queue:
+            curr, depth = queue.popleft()
+            if depth >= max_hops:
+                continue
+            neighbors: list[str] = []
+            for e in graph.get_edges(source=curr):
+                ek = e.kind.value if isinstance(e.kind, EdgeKind) else str(e.kind)
+                if ek in traverse_kinds:
+                    neighbors.append(e.target)
+            for e in graph.get_edges(target=curr):
+                ek = e.kind.value if isinstance(e.kind, EdgeKind) else str(e.kind)
+                if ek in traverse_kinds:
+                    neighbors.append(e.source)
+
+            for nxt in neighbors:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append((nxt, depth + 1))
+
+        impacted_files: set[str] = set(norm_paths)
+        impacted_symbols: set[str] = set()
+        impacted_docs: set[str] = set()
+        for nid in visited:
+            node = graph.get_node(nid)
+            if node is None:
+                continue
+            if node.path:
+                impacted_files.add(node.path.replace("\\", "/"))
+            if node.kind == NodeKind.SYMBOL:
+                impacted_symbols.add(node.id)
+            elif node.kind == NodeKind.DOC_SECTION:
+                impacted_docs.add(node.id)
+
+        stale_docs = find_stale_docs_for_symbols(graph, impacted_symbols)
+        return {
+            "paths": sorted(norm_paths),
+            "max_hops": max_hops,
+            "seed_nodes": sorted(seed_ids),
+            "impacted_nodes": sorted(visited),
+            "impacted_files": sorted(impacted_files),
+            "impacted_symbols": sorted(impacted_symbols),
+            "impacted_docs": sorted(impacted_docs),
+            "stale_docs": stale_docs,
+        }
+
+
+def overlay_live_effort(
+    graph: ArchitectureGraph,
+    store: Any,
+    effort_id: str,
+) -> ArchitectureGraph:
+    """Merge active black.db effort, task_groups, write_globs, and unlanded contracts onto graph."""
+    packet = store.get_effort(effort_id)
+    if packet is None:
+        raise KeyError(f"Unknown effort_id: {effort_id}")
+
+    overlaid = graph.clone()
+    effort_info = packet.get("effort", {})
+    eff_dir_raw = effort_info.get("effort_dir", "")
+    eff_dir = Path(eff_dir_raw) if eff_dir_raw else None
+
+    tg_specs: dict[str, dict[str, Any]] = {}
+    if eff_dir is not None and eff_dir.is_dir():
+        scoring_path = eff_dir / "scoring.json"
+        if scoring_path.is_file():
+            try:
+                scoring_data = json.loads(scoring_path.read_text(encoding="utf-8"))
+                for spec in scoring_data.get("task_groups", []):
+                    tid = str(spec.get("tg_id", "")).strip()
+                    if tid:
+                        tg_specs[tid] = dict(spec)
+            except (json.JSONDecodeError, OSError):
+                pass
+
+        plan_path = eff_dir / "plan.md"
+        if plan_path.is_file():
+            try:
+                from auracode.black.taskgroup_linter import _parse_plan_task_groups
+
+                plan_text = plan_path.read_text(encoding="utf-8")
+                for spec in _parse_plan_task_groups(plan_text):
+                    tid = str(spec.get("tg_id", "")).strip()
+                    if tid and tid not in tg_specs:
+                        tg_specs[tid] = dict(spec)
+            except (ImportError, OSError):
+                pass
+
+    file_nodes = overlaid.nodes(NodeKind.FILE)
+
+    merged_tgs: list[dict[str, Any]] = list(packet.get("task_groups", []))
+    seen_tg_ids = {str(tg.get("tg_id", "")).strip() for tg in merged_tgs}
+    for tid, spec in tg_specs.items():
+        if tid not in seen_tg_ids:
+            merged_tgs.append(spec)
+
+    for tg in merged_tgs:
+        tid = str(tg.get("tg_id", "")).strip()
+        if not tid:
+            continue
+        spec = tg_specs.get(tid, {})
+        wave = int(tg.get("wave", spec.get("wave", 0)))
+        status = str(tg.get("status", "PENDING"))
+        profile = str(tg.get("profile", spec.get("profile", "domain-builder")))
+        write_globs = list(tg.get("write_globs", spec.get("write_globs", [])))
+        produces = list(tg.get("produces", spec.get("produces", [])))
+        produces_symbols = list(tg.get("produces_symbols", spec.get("produces_symbols", [])))
+
+        tg_node_id = f"tg:{effort_id}:{tid}"
+        overlaid.add_node(
+            Node(
+                id=tg_node_id,
+                kind=NodeKind.TASK_GROUP,
+                name=f"{tid} (Wave {wave})",
+                metadata={
+                    "effort_id": effort_id,
+                    "tg_id": tid,
+                    "wave": wave,
+                    "status": status,
+                    "profile": profile,
+                    "worktree_path": tg.get("worktree_path"),
+                    "head_sha": tg.get("head_sha"),
+                    "write_globs": write_globs,
+                    "virtual": True,
+                },
+            )
+        )
+
+        for wglob in write_globs:
+            norm_glob = str(wglob).strip().replace("\\", "/").lstrip("./")
+            if not norm_glob:
+                continue
+            matched_file_ids = [
+                fn.id
+                for fn in file_nodes
+                if fn.path
+                and (
+                    fn.path.replace("\\", "/") == norm_glob
+                    or fnmatch.fnmatch(fn.path.replace("\\", "/"), norm_glob)
+                )
+            ]
+            if not matched_file_ids and not any(ch in norm_glob for ch in ("*", "?", "[")):
+                vf_id = f"file:{norm_glob}"
+                if not overlaid.has_node(vf_id):
+                    overlaid.add_node(
+                        Node(
+                            id=vf_id,
+                            kind=NodeKind.FILE,
+                            name=Path(norm_glob).name,
+                            path=norm_glob,
+                            metadata={"virtual": True, "effort_id": effort_id},
+                        )
+                    )
+                matched_file_ids = [vf_id]
+
+            for f_id in matched_file_ids:
+                overlaid.add_edge(
+                    Edge(
+                        source=f_id,
+                        target=tg_node_id,
+                        kind=EdgeKind.OWNED_BY_TG,
+                        metadata={
+                            "effort_id": effort_id,
+                            "tg_id": tid,
+                            "status": status,
+                            "write_glob": norm_glob,
+                        },
+                    )
+                )
+
+        if status != "COMPLETED":
+            for prod in produces:
+                p_clean = str(prod).strip()
+                if not p_clean:
+                    continue
+                p_id = p_clean if overlaid.has_node(p_clean) else f"sym:{p_clean}"
+                if not overlaid.has_node(p_id):
+                    overlaid.add_node(
+                        Node(
+                            id=p_id,
+                            kind=NodeKind.SYMBOL,
+                            name=p_clean,
+                            metadata={
+                                "unlanded": True,
+                                "effort_id": effort_id,
+                                "tg_id": tid,
+                            },
+                        )
+                    )
+                overlaid.add_edge(
+                    Edge(
+                        source=p_id,
+                        target=tg_node_id,
+                        kind=EdgeKind.OWNED_BY_TG,
+                        metadata={"unlanded": True, "effort_id": effort_id, "tg_id": tid},
+                    )
+                )
+                overlaid.add_edge(
+                    Edge(
+                        source=tg_node_id,
+                        target=p_id,
+                        kind=EdgeKind.PRODUCES,
+                        metadata={"unlanded": True},
+                    )
+                )
+
+            for sym_spec in produces_symbols:
+                f_rel = str(sym_spec.get("file", "")).strip().replace("\\", "/")
+                for sym in sym_spec.get("symbols", []):
+                    s_clean = str(sym).strip()
+                    if not s_clean:
+                        continue
+                    s_id = f"sym:{s_clean}"
+                    if not overlaid.has_node(s_id):
+                        overlaid.add_node(
+                            Node(
+                                id=s_id,
+                                kind=NodeKind.SYMBOL,
+                                name=s_clean,
+                                path=f_rel,
+                                metadata={
+                                    "unlanded": True,
+                                    "effort_id": effort_id,
+                                    "tg_id": tid,
+                                },
+                            )
+                        )
+                    overlaid.add_edge(
+                        Edge(
+                            source=s_id,
+                            target=tg_node_id,
+                            kind=EdgeKind.OWNED_BY_TG,
+                            metadata={"unlanded": True, "effort_id": effort_id, "tg_id": tid},
+                        )
+                    )
+                    overlaid.add_edge(
+                        Edge(
+                            source=tg_node_id,
+                            target=s_id,
+                            kind=EdgeKind.PRODUCES,
+                            metadata={"unlanded": True},
+                        )
+                    )
+
+    return overlaid
