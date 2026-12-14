@@ -999,16 +999,23 @@ def check_test_immutability(
         locked_files: dict[str, str] = lock_data.get("files", {})
         current_manifest = compute_test_lock_manifest(root)
         current_files = current_manifest["files"]
+
+        def _is_permitted_test_write(rel_path: str) -> bool:
+            return bool(
+                allowed_write_globs
+                and any(fnmatch.fnmatch(rel_path, g) for g in allowed_write_globs)
+            )
+
         for rel_path, expected_hash in locked_files.items():
             actual_hash = current_files.get(rel_path)
-            if actual_hash is None:
+            if actual_hash is None and not _is_permitted_test_write(rel_path):
                 issues.append(f"[TEST_TAMPERING] Locked test file deleted: {rel_path}")
-            elif actual_hash != expected_hash:
+            elif actual_hash != expected_hash and not _is_permitted_test_write(rel_path):
                 issues.append(
                     f"[TEST_TAMPERING] Locked test file modified (SHA-256 mismatch): {rel_path}"
                 )
         for rel_path in current_files:
-            if rel_path not in locked_files:
+            if rel_path not in locked_files and not _is_permitted_test_write(rel_path):
                 issues.append(
                     f"[TEST_TAMPERING] Unauthorized new test file added while tests locked: {rel_path}"
                 )
@@ -1101,6 +1108,7 @@ def run_preflight(
     allowed_write_globs: list[str] | None = None,
     openapi_path: Path | None = None,
     *,
+    changed_files_only: bool = False,
     verbose: bool = True,
 ) -> tuple[int, list[str], int]:
     """Execute the full preflight gate and return (exit_code, issues, scanned_file_count)."""
@@ -1122,7 +1130,30 @@ def run_preflight(
         issues.append(f"[ZERO_FILES] Scanned 0 source files under '{root}' (fail-closed gate)")
         return 1, issues, 0
 
-    for f in files:
+    scan_files = files
+    if changed_files_only and baseline_ref:
+        changed_rel: set[str] = set()
+        git_cmds = [
+            ["git", "diff", "--name-only", f"{baseline_ref}..HEAD"],
+            ["git", "diff", "--name-only"],
+            ["git", "diff", "--cached", "--name-only"],
+            ["git", "ls-files", "--others", "--exclude-standard"],
+        ]
+        diff_ok = False
+        for gcmd in git_cmds:
+            res = subprocess.run(
+                gcmd, cwd=str(root), capture_output=True, text=True, timeout=15, check=False
+            )
+            if res.returncode == 0:
+                if ".." in gcmd[-1]:
+                    diff_ok = True
+                for line in res.stdout.splitlines():
+                    if line.strip():
+                        changed_rel.add(line.strip().replace("\\", "/"))
+        if diff_ok:
+            scan_files = [f for f in files if f.relative_to(root).as_posix() in changed_rel]
+
+    for f in scan_files:
         rel_posix = f.relative_to(root).as_posix()
         allow_lb = _is_exempt_loopback(rel_posix, allow_globs)
         if f.suffix.lower() == ".py":
@@ -1130,7 +1161,7 @@ def run_preflight(
         else:
             issues.extend(scan_non_python_file(f, rel_posix, allow_loopback=allow_lb))
 
-    issues.extend(verify_ui_against_openapi(root, files, openapi_override=openapi_path))
+    issues.extend(verify_ui_against_openapi(root, scan_files, openapi_override=openapi_path))
     issues.extend(check_ci_workflow_hygiene(root))
     issues.extend(check_python_test_isolation_deps(root))
 

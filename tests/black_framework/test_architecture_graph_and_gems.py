@@ -352,3 +352,39 @@ def test_public_export_and_streaming_checks(tmp_path: Path) -> None:
     _, issues, _ = run_preflight(tmp_path)
     assert any("[RFL-API-001]" in i and "GhostFunc" in i for i in issues)
     assert any("[ZERO_YIELD_STREAMING]" in i and "stream_events" in i for i in issues)
+
+
+def test_subpackage_init_relative_import_no_false_cycle(tmp_path: Path) -> None:
+    """Verify __init__.py relative imports resolve within the subpackage, not parent package."""
+    pkg = tmp_path / "mypkg"
+    sub = pkg / "sub"
+    sub.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("from .sub import Client\n", encoding="utf-8")
+    (sub / "__init__.py").write_text("from .client import Client\n", encoding="utf-8")
+    (sub / "client.py").write_text("class Client:\n    pass\n", encoding="utf-8")
+
+    graph = build_codebase_graph(tmp_path)
+    cycles = graph.detect_cycles()
+    assert not any("mod:mypkg.sub" in c for c in cycles), f"Unexpected cycle: {cycles}"
+    mod_edges = {(e.source, e.target) for e in graph.get_edges() if e.kind == EdgeKind.IMPORTS}
+    assert ("mod:mypkg.sub", "mod:mypkg.sub.client") in mod_edges
+    assert ("mod:mypkg.sub", "mod:mypkg") not in mod_edges
+
+
+def test_subpackage_named_after_external_pkg_no_false_cycle(tmp_path: Path) -> None:
+    """Verify nested subpackage name (e.g. mypkg.extpkg) does not hijack external 'from extpkg import ...'."""
+    pkg = tmp_path / "src" / "mypkg"
+    sub = pkg / "extpkg"
+    sub.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("from .events import Bridge\n", encoding="utf-8")
+    (sub / "events.py").write_text(
+        "from extpkg import Client\nclass Bridge:\n    pass\n", encoding="utf-8"
+    )
+
+    graph = build_codebase_graph(tmp_path)
+    cycles = graph.detect_cycles()
+    assert cycles == []
+    mod_edges = {(e.source, e.target) for e in graph.get_edges() if e.kind == EdgeKind.IMPORTS}
+    assert ("mod:mypkg.extpkg.events", "mod:mypkg.extpkg") not in mod_edges
+    assert ("mod:mypkg.extpkg.events", "pkg:extpkg") in mod_edges

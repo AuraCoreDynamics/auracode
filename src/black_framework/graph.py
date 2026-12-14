@@ -1043,10 +1043,6 @@ def build_codebase_graph(
 
         if module_name:
             mod_index[module_name] = module_id
-            if "." in module_name:
-                short = module_name.split(".")[-1]
-                if short not in mod_index:
-                    mod_index[short] = module_id
 
         try:
             content = p.read_text(encoding="utf-8", errors="replace")
@@ -1194,7 +1190,7 @@ def build_codebase_graph(
             elif isinstance(node, ast.ImportFrom):
                 resolved_mod = None
                 if node.level > 0:
-                    pkg_parts = parts[:-1] if (parts and parts[-1] != "__init__") else parts
+                    pkg_parts = parts if p.stem == "__init__" else (parts[:-1] if parts else parts)
                     up_levels = node.level - 1
                     if up_levels <= len(pkg_parts):
                         base_parts = pkg_parts[: len(pkg_parts) - up_levels]

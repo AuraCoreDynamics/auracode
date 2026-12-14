@@ -261,3 +261,61 @@ def test_self_improvement_backpressure_wal_and_retro_proposals(tmp_path: Path, c
     assert main(["--black-home", str(bhome), "retro", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["proposal_count"] >= 4
+
+
+def test_worktree_verify_scopes_preflight_scan_to_changed_files(tmp_path: Path) -> None:
+    """Verify worktree verify does not fail on pre-existing untouched legacy files outside TG scope."""
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "legacy").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+    # Pre-existing legacy file intentionally contains a standalone preflight violation
+    (repo / "legacy" / "old.py").write_text("url = 'http://localhost:7077/old'\n", encoding="utf-8")
+    (repo / "src" / "clean.py").write_text("def ok() -> bool:\n    return True\n", encoding="utf-8")
+    (repo / "tests" / "test_ok.py").write_text(
+        "def test_ok():\n    assert True\n", encoding="utf-8"
+    )
+
+    for cmd in (
+        ["git", "init"],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test"],
+        ["git", "add", "."],
+        ["git", "commit", "-m", "init"],
+    ):
+        subprocess.run(cmd, cwd=repo, capture_output=True, timeout=15, check=True)
+
+    bhome = tmp_path / "bhome"
+    eff = BlackStore(bhome).init_effort(project_slug="demo", title="Scoped Verify")
+    eid = eff["effort_id"]
+    wt = create_wave_worktree(repo, eid, "TG1", black_home=bhome)
+    wt_dir = Path(wt["worktree_path"])
+
+    # Clean edit in allowed TG scope -> passes worktree verify despite untouched legacy/old.py
+    (wt_dir / "src" / "clean.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=wt_dir, capture_output=True, timeout=15, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: clean"],
+        cwd=wt_dir,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    res_ok = verify_wave_worktree(eid, "TG1", allowed_write_globs=["src/**"], black_home=bhome)
+    assert res_ok["passed"] is True, res_ok
+
+    # Introducing a violation inside a changed file still fails closed
+    (wt_dir / "src" / "clean.py").write_text(
+        "def ok() -> int:\n    # TODO: fix\n    return 1\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=wt_dir, capture_output=True, timeout=15, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: todo"],
+        cwd=wt_dir,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    )
+    res_bad = verify_wave_worktree(eid, "TG1", allowed_write_globs=["src/**"], black_home=bhome)
+    assert res_bad["passed"] is False
+    assert any("src/clean.py" in i for i in res_bad["issues"])
