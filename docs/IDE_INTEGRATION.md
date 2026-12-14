@@ -9,6 +9,8 @@ AuraCode delegates interactive buffer editing to native developer environments (
 | WebSocket | `ws://127.0.0.1:8741/ws/ide` | Bidirectional IDE protocol (V1 streaming chat + V2 self-healing & conflict resolution) |
 | REST API | `http://127.0.0.1:8741/v1/chat/completions` | Standard OpenAI-compatible API shim |
 | Mission Deck | `http://127.0.0.1:8741/ui` | Mission Command web cockpit for multi-project orchestration |
+| Decision Packets | `GET /api/decision-packets`, `POST /api/decision-packets/{packet_id}/resolve` | List and resolve Co-Architect `DecisionPacket`s (token-auth guarded) |
+| Scope Amendments | `GET/POST /api/amendments`, `POST /api/amendments/{amendment_id}/inject` | List, propose, and inject `ScopeAmendmentProposal`s into unexecuted TGs |
 
 ---
 

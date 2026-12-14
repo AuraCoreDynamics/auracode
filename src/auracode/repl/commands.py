@@ -436,9 +436,88 @@ async def _handle_trace(console: AuraCodeConsole, args: str) -> str | None:
             lines.append(f"    {d.capability}: {d.requested} -> {d.actual} ({d.reason})")
     if last_meta.backend_warnings:
         lines.append(f"  Warnings: {'; '.join(last_meta.backend_warnings)}")
+    exec_plan = getattr(last_meta, "execution_plan", None)
+    if isinstance(exec_plan, dict):
+        phases = exec_plan.get("phases", []) or []
+        enabled = [p.get("phase_id", "") for p in phases if p.get("enabled")]
+        skipped = [p.get("phase_id", "") for p in phases if not p.get("enabled")]
+        reasons = ", ".join(exec_plan.get("reason_codes", []) or []) or "none"
+        lines.append(
+            f"  ExecutionPlan: profile={exec_plan.get('route_profile', 'standard')} "
+            f"bias={exec_plan.get('compaction_bias', 'balanced')} reasons=[{reasons}]"
+        )
+        lines.append(f"    Enabled phases: {', '.join(enabled) or 'none'}")
+        lines.append(f"    Skipped phases: {', '.join(skipped) or 'none'}")
+    phase_tel = getattr(last_meta, "phase_telemetry", None)
+    if isinstance(phase_tel, list) and phase_tel:
+        lines.append(f"  Phase telemetry ({len(phase_tel)}):")
+        for entry in phase_tel:
+            lines.append(
+                f"    {entry.get('phase_id')}: status={entry.get('status')} "
+                f"mode={entry.get('mode')} ({entry.get('duration_ms', 0)}ms)"
+            )
     if len(lines) == 1:
         lines.append("  (no metadata captured)")
     return "\n".join(lines)
+
+
+async def _handle_profile(console: AuraCodeConsole, args: str) -> str | None:
+    """View or switch coding strategy profile (/profile [name])."""
+    from auracode.routing.profiles import list_coding_profiles, resolve_coding_profile
+
+    arg = args.strip()
+    current = getattr(console.engine.config, "route_profile", "standard")
+    if not arg:
+        lines = [f"Current coding profile: {current}", "Available coding profiles:"]
+        for p in list_coding_profiles():
+            marker = "*" if p.name == current else " "
+            lines.append(f"  {marker} {p.name}: {p.description}")
+        return "\n".join(lines)
+
+    try:
+        preset = resolve_coding_profile(arg)
+    except ValueError as exc:
+        return f"Unknown profile '{arg}': {exc}"
+
+    try:
+        console.engine.config.route_profile = preset.name
+    except Exception:
+        pass
+    return f"Switched coding profile to '{preset.name}' ({preset.fmoe_route_profile})."
+
+
+async def _handle_decision(console: AuraCodeConsole, args: str) -> str | None:
+    """List or resolve Co-Architect DecisionPackets (/decision [list | resolve ...])."""
+    from auracode.black.store import BlackStore
+
+    store = getattr(console, "_black_store", None) or BlackStore()
+    parts = args.strip().split()
+    if not parts or parts[0] == "list":
+        packets = store.list_decision_packets()
+        if not packets:
+            return "No DecisionPackets found."
+        lines = [f"DecisionPackets ({len(packets)}):"]
+        for pkt in packets:
+            lines.append(
+                f"  {pkt['packet_id']} [{pkt['status']}] {pkt['trigger']}: {pkt['summary']}"
+            )
+        return "\n".join(lines)
+
+    if parts[0] == "resolve" and len(parts) >= 3:
+        packet_id = parts[1]
+        status = parts[2].upper()
+        option_id = parts[3] if len(parts) >= 4 else "default"
+        try:
+            resolved = store.resolve_decision_packet(
+                packet_id=packet_id,
+                chosen_option=option_id,
+                status=status,
+            )
+            return f"Resolved {resolved['packet_id']} -> {resolved['status']} ({option_id})"
+        except Exception as exc:
+            return f"Error resolving packet '{packet_id}': {exc}"
+
+    return "Usage: /decision [list | resolve <packet_id> <RESOLVED|DISMISSED> [option_id]]"
 
 
 async def _handle_capabilities(console: AuraCodeConsole, args: str) -> str | None:
@@ -976,6 +1055,17 @@ def register_builtin_commands() -> None:
     )
     register(SlashCommand("retrieval", "View or set retrieval mode", _handle_retrieval, ["rag"]))
     register(SlashCommand("trace", "Show last execution trace", _handle_trace))
+    register(
+        SlashCommand("profile", "View or switch FMoE coding strategy profile", _handle_profile)
+    )
+    register(
+        SlashCommand(
+            "decision",
+            "List or resolve Co-Architect DecisionPackets",
+            _handle_decision,
+            ["decisions"],
+        )
+    )
     register(
         SlashCommand("capabilities", "Show backend capabilities", _handle_capabilities, ["caps"])
     )

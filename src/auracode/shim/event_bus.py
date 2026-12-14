@@ -85,3 +85,30 @@ class MissionEventBus:
         """Clear all historical events."""
         with self._lock:
             self._history.clear()
+
+    def bridge_black_events(
+        self,
+        store: Any,
+        *,
+        since_seq: int = 0,
+        effort_id: str | None = None,
+        limit: int = 100,
+    ) -> int:
+        """Poll BlackStore events since *since_seq* and broadcast onto MissionEventBus."""
+        events = store.poll_events(since_seq=since_seq, effort_id=effort_id, limit=limit)
+        highest_seq = since_seq
+        for ev in events:
+            seq = int(ev.get("seq", 0) or 0)
+            if seq <= since_seq:
+                continue
+            ev_type = str(ev.get("event_type", "event") or "event")
+            payload = dict(ev.get("payload") or {})
+            payload.setdefault("seq", seq)
+            if ev.get("effort_id"):
+                payload.setdefault("effort_id", ev["effort_id"])
+            if ev.get("ts"):
+                payload.setdefault("ts", ev["ts"])
+            self.broadcast(f"black.{ev_type}", payload)
+            if seq > highest_seq:
+                highest_seq = seq
+        return highest_seq

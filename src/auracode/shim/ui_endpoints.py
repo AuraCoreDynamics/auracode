@@ -280,3 +280,154 @@ async def ui_static_handler(request: web.Request) -> web.StreamResponse:
     }
     ctype = content_types.get(target.suffix, "application/octet-stream")
     return web.FileResponse(target, headers={"Content-Type": ctype})
+
+
+def _get_black_store(request: web.Request) -> Any:
+    from auracode.black.store import BlackStore
+
+    store = request.app.get("black_store")
+    return store if store is not None else BlackStore()
+
+
+def _get_event_bus(request: web.Request) -> Any:
+    bus = request.app.get("event_bus")
+    if bus is not None:
+        return bus
+    engine = request.app.get("engine")
+    return getattr(engine, "event_bus", None)
+
+
+async def _parse_json_dict(request: web.Request) -> dict[str, Any] | web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "JSON body must be an object"}, status=400)
+    return body
+
+
+async def decision_packets_list_handler(request: web.Request) -> web.Response:
+    """List DecisionPackets from BlackStore (GET /api/decision-packets)."""
+    store = _get_black_store(request)
+    effort_id = request.query.get("effort_id") or None
+    status = request.query.get("status") or None
+    packets = store.list_decision_packets(effort_id=effort_id, status=status)
+    return web.json_response({"count": len(packets), "decision_packets": packets})
+
+
+async def decision_packet_resolve_handler(request: web.Request) -> web.Response:
+    """Resolve a DecisionPacket (POST /api/decision-packets/{packet_id}/resolve)."""
+    packet_id = request.match_info["packet_id"]
+    body = await _parse_json_dict(request)
+    if isinstance(body, web.Response):
+        return body
+
+    chosen = body.get("chosen_option_id") or body.get("chosen_option")
+    if not chosen or not isinstance(chosen, str):
+        return web.json_response({"error": "Missing 'chosen_option_id'"}, status=400)
+    status = str(body.get("status", "RESOLVED") or "RESOLVED")
+    notes = str(body.get("notes") or body.get("resolution_notes") or "")
+
+    store = _get_black_store(request)
+    try:
+        resolved = store.resolve_decision_packet(
+            packet_id=packet_id,
+            chosen_option=chosen,
+            resolution_notes=notes,
+            status=status,
+        )
+    except KeyError:
+        return web.json_response({"error": f"Unknown packet: {packet_id}"}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    bus = _get_event_bus(request)
+    if bus is not None:
+        bus.broadcast("decision_packet.resolved", resolved)
+    return web.json_response(resolved)
+
+
+async def amendments_handler(request: web.Request) -> web.Response:
+    """List or propose ScopeAmendmentProposals (GET/POST /api/amendments)."""
+    store = _get_black_store(request)
+    if request.method == "GET":
+        effort_id = request.query.get("effort_id") or None
+        status = request.query.get("status") or None
+        items = store.list_amendments(effort_id=effort_id, status=status)
+        return web.json_response({"count": len(items), "amendments": items})
+
+    body = await _parse_json_dict(request)
+    if isinstance(body, web.Response):
+        return body
+
+    effort_id = body.get("effort_id")
+    title = body.get("title") or body.get("intent_summary")
+    workstreams = body.get("workstreams")
+    if not effort_id or not title or not isinstance(workstreams, list):
+        return web.json_response(
+            {"error": "Missing required fields: effort_id, title, workstreams"},
+            status=400,
+        )
+    rationale = str(body.get("rationale", "") or "")
+    proposed_by = str(body.get("proposed_by", "co-architect") or "co-architect")
+    try:
+        created = store.propose_amendment(
+            effort_id=str(effort_id),
+            title=str(title),
+            rationale=rationale,
+            workstreams=workstreams,
+            proposed_by=proposed_by,
+        )
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    bus = _get_event_bus(request)
+    if bus is not None:
+        bus.broadcast("amendment.proposed", created)
+    return web.json_response(created)
+
+
+async def amendment_inject_handler(request: web.Request) -> web.Response:
+    """Inject an amendment into unexecuted Task Groups (POST /api/amendments/{id}/inject)."""
+    from auracode.black.planner import inject_scope_amendment
+
+    amendment_id = request.match_info["amendment_id"]
+    body = await _parse_json_dict(request)
+    if isinstance(body, web.Response):
+        return body
+
+    effort_id = body.get("effort_id")
+    if not effort_id or not isinstance(effort_id, str):
+        return web.json_response({"error": "Missing 'effort_id'"}, status=400)
+
+    store = _get_black_store(request)
+    auto_approve = bool(body.get("auto_approve", False))
+    dry_run = bool(body.get("dry_run", False))
+
+    try:
+        if auto_approve:
+            existing = next(
+                (
+                    a
+                    for a in store.list_amendments(effort_id=effort_id)
+                    if a["amendment_id"] == amendment_id
+                ),
+                None,
+            )
+            if existing and existing.get("status") == "PROPOSED":
+                store.resolve_amendment(amendment_id, status="APPROVED")
+        if dry_run:
+            return web.json_response(
+                {"amendment_id": amendment_id, "effort_id": effort_id, "dry_run": True}
+            )
+        result = inject_scope_amendment(store, effort_id, amendment_id)
+    except KeyError:
+        return web.json_response({"error": f"Unknown amendment: {amendment_id}"}, status=404)
+    except Exception as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+    bus = _get_event_bus(request)
+    if bus is not None:
+        bus.broadcast("amendment.injected", result)
+    return web.json_response(result)

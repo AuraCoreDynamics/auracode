@@ -881,6 +881,14 @@ auracode ci hook-dispatch
 - **Pre-Push Verification Gate**: Enforces that only passing, cryptographically signed verification runs are allowed to push to remote repositories.
 - **AuraGrid Cloud/Cell Offloading**: Bids CI workloads out to sovereign AuraGrid nodes with hardened container sandbox profiles (`ci-sandbox-profile.v1.json`) and ED25519 signed step proofs.
 
+## FMoE-First Architecture (v2.0)
+
+- **Core `aurarouter` Dependency & Strategy Profiles**: `aurarouter>=0.7` is a core dependency. Select profiles via `AuraCodeConfig.route_profile` or REPL `/profile [name]` (`monolithic`, `free-tier-burst`, `hybrid-local-first`, `sovereign-ddil`, `auragrid-fleet`). `monolithic` bypasses optional SLM sidecars cleanly.
+- **Unified `auracode.black` Namespace**: Canonical stdlib-only BLACK framework lives under `src/auracode/black/` (with `src/black_framework/` preserved as a forwarding compatibility shim).
+- **Incremental `CodeGraphCache` & `ContextCompactor`**: Content-addressed SQLite code/call/Markdown graph with signature-first structural compaction (`stable_prefix` + `volatile_tail` + `focus_symbols`).
+- **Extensible `PhaseRunner` (Phases 0–4) & `StagingBuffer`**: Dynamic `evaluate_execution_plan()` drives Phase 0 compaction, Phase 1 soft-blocking SLM enrichment, Phase 2 primary + local-only `BACKGROUND_SIDECAR` staging (with cooperative `cancel_event` + `body_sha256` invalidation), Phase 3 preflight guard, and Phase 4 graph delta + stale-doc sync.
+- **Co-Architect Control Plane**: Mid-flight `ScopeAmendmentProposal`s (`black co-architect propose`, `black epic inject`), `DecisionPacket`s (`black decision-packet`, REPL `/decision`, enriched `/trace`), `MissionEventBus.bridge_black_events()`, `/api/decision-packets` + `/api/amendments` REST endpoints, and Reverse-MCP tools (`auracode_context_slice`, `auracode_propose_amendment`, `auracode_inject_amendment`, `auracode_decision_packets`).
+
 ## Development
 
 ```bash

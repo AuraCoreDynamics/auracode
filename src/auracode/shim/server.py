@@ -17,6 +17,10 @@ from auracode.shim.middleware import error_middleware, logging_middleware
 from auracode.shim.models_endpoint import list_models
 from auracode.shim.openai_compat import chat_completions, completions
 from auracode.shim.ui_endpoints import (
+    amendment_inject_handler,
+    amendments_handler,
+    decision_packet_resolve_handler,
+    decision_packets_list_handler,
     events_websocket_handler,
     fleet_conflicts_get_handler,
     fleet_conflicts_resolve_handler,
@@ -75,6 +79,15 @@ def create_app(engine) -> web.Application:
     app.router.add_get("/api/fleet/conflicts", fleet_conflicts_get_handler)
     app.router.add_post("/api/fleet/conflicts", fleet_conflicts_resolve_handler)
     app.router.add_post("/api/fleet/rollback", fleet_rollback_handler)
+
+    # Co-Architect Decision Packets & Scope Amendments (v2.0)
+    app.router.add_get("/api/decision-packets", decision_packets_list_handler)
+    app.router.add_post(
+        "/api/decision-packets/{packet_id}/resolve", decision_packet_resolve_handler
+    )
+    app.router.add_get("/api/amendments", amendments_handler)
+    app.router.add_post("/api/amendments", amendments_handler)
+    app.router.add_post("/api/amendments/{amendment_id}/inject", amendment_inject_handler)
 
     # Mission Command UI static flight deck
     app.router.add_get("/ui", ui_static_handler)
