@@ -114,7 +114,10 @@ def create_application(
     try:
         from auracode.routing.embedded import EmbeddedRouterBackend
 
-        embedded_backend = EmbeddedRouterBackend(config.router_config_path)
+        embedded_backend = EmbeddedRouterBackend(
+            config.router_config_path,
+            route_profile=config.route_profile,
+        )
     except ImportError:
         log.warning("aurarouter_not_available")
 

@@ -19,6 +19,11 @@ from auracode.grid.serializer import (
     grid_response_to_route_result,
 )
 from auracode.models.context import SessionContext
+from auracode.models.fmoe import (
+    FabricTelemetrySnapshot,
+    LaneDispatchContext,
+    RouteBudgetProfile,
+)
 from auracode.models.request import RequestIntent
 from auracode.routing.base import BaseRouterBackend, ModelInfo, RouteResult
 
@@ -219,6 +224,55 @@ class GridDelegateBackend(BaseRouterBackend):
             logger.debug("grid.client.health_check_error", exc_info=True)
             logger.debug("Grid health check failed", exc_info=True)
             return False
+
+    async def negotiate_budget(
+        self,
+        role: str = "coding",
+        estimated_tokens: int = 0,
+        context_limit: int | None = None,
+    ) -> RouteBudgetProfile:
+        """Return a grid-aware budget profile (cloud-backed default when no RPC)."""
+        return await super().negotiate_budget(
+            role=role,
+            estimated_tokens=estimated_tokens,
+            context_limit=context_limit,
+        )
+
+    async def get_fabric_telemetry(self) -> FabricTelemetrySnapshot:
+        """Return grid fabric telemetry snapshot."""
+        try:
+            models = await self.list_models() if self._channel is not None else []
+        except Exception:
+            logger.debug("grid.client.get_fabric_telemetry_error", exc_info=True)
+            models = []
+        return FabricTelemetrySnapshot(
+            route_profile="auragrid-fleet",
+            slm_pool_available=False,
+            slm_idle_slots=0,
+            cloud_available=bool(models),
+            local_models_count=0,
+            cloud_models_count=len(models),
+            recommended_concurrency_slots=max(1, len(models)),
+        )
+
+    async def dispatch_lane(
+        self,
+        prompt: str,
+        intent: RequestIntent,
+        context: SessionContext | None = None,
+        lane_context: LaneDispatchContext | None = None,
+        options: dict[str, Any] | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RouteResult:
+        """Forward lane-aware dispatch across the grid gRPC backend."""
+        return await super().dispatch_lane(
+            prompt=prompt,
+            intent=intent,
+            context=context,
+            lane_context=lane_context,
+            options=options,
+            cancel_event=cancel_event,
+        )
 
     def close(self) -> None:
         """Close the underlying gRPC channel."""
