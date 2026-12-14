@@ -1113,6 +1113,128 @@ def create_mcp_server(engine: Any) -> Any | None:
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
+    @server.tool()
+    async def auracode_context_slice(
+        seed_paths: list[str] | None = None,
+        seed_symbols: list[str] | None = None,
+        max_hops: int = 2,
+        effort_id: str = "",
+        root_dir: str = ".",
+    ) -> str:
+        """Build a budget-aware structural context slice via ContextCompactor."""
+        import json
+
+        from auracode.black.graph import CodeGraphCache
+        from auracode.black.store import BlackStore
+        from auracode.engine.compactor import ContextCompactor
+        from auracode.models.fmoe import RouteBudgetProfile
+
+        try:
+            cache = CodeGraphCache(root_dir)
+            compactor = ContextCompactor(cache=cache, project_root=root_dir)
+            budget = await engine.router.negotiate_budget()
+            if not isinstance(budget, RouteBudgetProfile):
+                budget = RouteBudgetProfile(
+                    available_input_budget=64_000,
+                    effective_context_limit=64_000,
+                    remaining_input_headroom=64_000,
+                    per_lane_input_budget=32_000,
+                    headroom_score=1.0,
+                )
+            store = BlackStore() if effort_id else None
+            slc = compactor.compact(
+                budget,
+                explicit_files=seed_paths or (),
+                explicit_symbols=seed_symbols or (),
+                max_hops=max_hops,
+                store=store,
+                effort_id=effort_id or None,
+            )
+            return json.dumps(slc.model_dump(), indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def auracode_propose_amendment(
+        effort_id: str,
+        intent_summary: str,
+        workstreams_json: str,
+    ) -> str:
+        """Propose a mid-flight ScopeAmendmentProposal in BlackStore."""
+        import json
+
+        from auracode.black.store import BlackStore
+
+        try:
+            workstreams = json.loads(workstreams_json)
+            if not isinstance(workstreams, list):
+                return json.dumps({"status": "error", "message": "workstreams_json must be a list"})
+            store = BlackStore()
+            res = store.propose_amendment(
+                effort_id=effort_id,
+                title=intent_summary,
+                rationale=intent_summary,
+                workstreams=workstreams,
+            )
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def auracode_inject_amendment(
+        effort_id: str,
+        amendment_id: str,
+        dry_run: bool = False,
+        auto_approve: bool = False,
+    ) -> str:
+        """Inject a proposed ScopeAmendmentProposal into unexecuted Task Groups."""
+        import json
+
+        from auracode.black.planner import inject_scope_amendment
+        from auracode.black.store import BlackStore
+
+        try:
+            store = BlackStore()
+            if auto_approve:
+                existing = next(
+                    (
+                        a
+                        for a in store.list_amendments(effort_id=effort_id)
+                        if a["amendment_id"] == amendment_id
+                    ),
+                    None,
+                )
+                if existing and existing.get("status") == "PROPOSED":
+                    store.resolve_amendment(amendment_id, status="APPROVED")
+            if dry_run:
+                return json.dumps(
+                    {"effort_id": effort_id, "amendment_id": amendment_id, "dry_run": True}
+                )
+            res = inject_scope_amendment(store, effort_id, amendment_id)
+            return json.dumps(res, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def auracode_decision_packets(
+        effort_id: str = "",
+        status: str = "OPEN",
+    ) -> str:
+        """List Co-Architect DecisionPackets from BlackStore."""
+        import json
+
+        from auracode.black.store import BlackStore
+
+        try:
+            store = BlackStore()
+            items = store.list_decision_packets(
+                effort_id=effort_id or None,
+                status=status or None,
+            )
+            return json.dumps({"count": len(items), "decision_packets": items}, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
     return server
 
 

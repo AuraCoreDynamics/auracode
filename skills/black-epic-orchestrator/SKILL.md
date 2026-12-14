@@ -22,6 +22,7 @@ description: >-
 | **Inspect Epic Details** | `black epic show --epic <id_or_slug> --json` | Reviewing epic charter, lead project, and metadata |
 | **Create Child Effort** | `black epic create-effort --epic <id> --project <proj> --title "<title>" [--repo <path>] [--order <int>] [--barrier <tag>] --json` | Initializing and linking a child effort in a target project |
 | **Link Existing Effort** | `black epic add-effort --epic <id> --effort <eff_id> --project <proj> [--order <int>] [--barrier <tag>]` | Attaching an existing project effort into an epic |
+| **Inject Scope Amendment** | `black epic inject --effort <id> --amendment <amd_id> --json` | Re-weave an approved ScopeAmendmentProposal into unexecuted Task Groups |
 | **Cross-Project Status** | `black epic status --epic <id> --json` | Aggregated progress across all member efforts, task groups, and gates |
 | **Compile & Export DAG** | `black epic graph --epic <id> [--out <path.mmd>]` | Render cross-project Mermaid dependency DAG with sync barriers |
 | **Multi-Repo Parity Scan**| `black epic parity --epic <id> --json` | Verify 0 code-vs-doc disparities across all member project repositories |

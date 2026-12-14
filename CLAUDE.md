@@ -45,6 +45,7 @@ src/auracode/
   cli.py                   # Unified Click CLI (repl [default], status, models, serve)
   mcp_server.py            # Reverse-MCP server factory
   models/
+    fmoe.py                # Frozen v2.0 FMoE contracts (ExecutionPlan, PhaseSpec, DecisionPacket)
     request.py             # EngineRequest, EngineResponse, RequestIntent, TokenUsage, FileArtifact
     context.py             # SessionContext, FileContext
     config.py              # AuraCodeConfig
@@ -78,6 +79,7 @@ src/auracode/
     commands.py            # Slash-command registry and built-in handlers
   routing/
     base.py                # BaseRouterBackend ABC, ModelInfo, ServiceInfo, RouteResult
+    profiles.py            # FMoE coding strategy presets (monolithic, free-tier-burst, etc.)
     embedded.py            # EmbeddedRouterBackend (wraps AuraRouter ComputeFabric)
     intent_map.py          # INTENT_ROLE_MAP, map_intent_to_role(), build_context_prompt()
     auraxlm_hook.py        # AuraXLM enterprise neural retrieval client & fallback hook
@@ -85,7 +87,11 @@ src/auracode/
   engine/
     core.py                # AuraCodeEngine (execute, execute_loop, session orchestration)
     agent_loop.py          # AgenticExecutionLoop (self-healing, bounded 3-turn budget)
-    repo_map.py            # RepoMapBuilder (zero-vector deterministic AST map <2KB)
+    compactor.py           # ContextCompactor (signature-first slice over CodeGraphCache)
+    decision_tree.py       # Dynamic policy decision tree -> ExecutionPlan
+    phase_runner.py        # Extensible PhaseRunner, PhaseRegistry, StagingBuffer
+    phases/                # Built-in Phase 0-4 plugins (p0..p4)
+    repo_map.py            # RepoMapBuilder (<2KB projection over CodeGraphCache)
     session.py             # SessionManager (in-memory dict, UUID generation)
     registry.py            # AdapterRegistry, BackendRegistry
     preferences.py         # PreferencesManager (load/save YAML prefs)
@@ -113,6 +119,7 @@ src/auracode/
       index.html           # Flight deck layout & workspace switcher
       styles.css           # Glassmorphic CSS design tokens
       app.js               # Vanilla JS reactive controller & WebSocket client
+  black/                   # Canonical stdlib-only BLACK framework (compat shim in black_framework/)
   grid/
     client.py              # GridDelegateBackend (gRPC with mTLS)
     failover.py            # FailoverBackend (primary -> fallback)

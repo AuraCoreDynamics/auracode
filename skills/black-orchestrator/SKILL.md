@@ -28,6 +28,8 @@ description: >-
 | **Resume Effort** | `black resume <effort_id> --sync --json` | Resuming across sessions/models (loads compact task-progression capsule, never cold transcripts) |
 | **Sync Effort & Worktrees** | `black sync --effort <id> --json` | Force-synchronize effort metadata and worktree tracking state |
 | **Co-Architect Decision** | `black co-architect --effort <id> --topic "<topic>" --decision "<decision>" --rationale "..." --json` | Every settled in-the-loop design choice |
+| **Propose Scope Amendment** | `black co-architect propose --effort <id> --title "<title>" --workstreams-json '[...]' --json` | Propose a mid-flight scope amendment for unexecuted Task Groups |
+| **Decision Packets** | `black decision-packet list [--effort <id>] [--status OPEN] --json` / `black decision-packet resolve --packet <id> --option <opt> --json` | List or resolve structured Co-Architect DecisionPackets |
 | **FMoE Intent & Sovereignty Route** | `black route-intent [--scoring scoring.json] [--tg <TG>] [--prompt "..."] [--sovereignty auto\|none\|warn\|enforce] --json` | Deterministically map Task Group complexity/security/sovereignty into AuraRouter role & retry budget |
 | **Verify & Record Agent Turn** | `black verify-turn --effort <id> --tg <TG> --attempt <N> --json` *(or `black record-turn --er er.json`)* | After each worker turn (synthesizes compliant ER/VR deterministically) |
 | **Bounded Remediation Check** | `black remediate --effort <id> --tg <TG> --repo <path> --cmd "<verify_cmd>" --attempt <N> --max-attempts 3 --json` | Execute bounded self-healing verification gate + auto-emit DER on exhaustion |
