@@ -142,4 +142,6 @@ schemas:
   validation_result: "schemas/validation-result.schema.json"
   design_exception_report: "schemas/design-exception-report.schema.json"
   epic: "schemas/epic.schema.json"
+  scope_amendment: "schemas/scope-amendment.schema.json"
+  decision_packet: "schemas/decision-packet.schema.json"
 
