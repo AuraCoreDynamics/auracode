@@ -1,12 +1,13 @@
-"""Deterministic zero-vector AST repository map generator."""
+"""Deterministic zero-vector AST repository map generator backed by CodeGraphCache."""
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 
 import structlog
+
+from auracode.black.graph import CodeGraphCache, Node, NodeKind
 
 log = structlog.get_logger()
 
@@ -22,6 +23,7 @@ _DEFAULT_IGNORED_DIRS = {
     "build",
     ".claude",
     ".benchmarks",
+    ".auracode",
 }
 
 _PRIORITY_FILENAMES = {
@@ -35,31 +37,37 @@ _PRIORITY_FILENAMES = {
     "Program.cs",
 }
 
+_POLYGLOT_SUFFIXES = {".cs", ".ts", ".js", ".rs", ".go"}
+
 
 class RepoMapBuilder:
-    """Builds a compact structural AST map of a repository without neural embeddings."""
+    """Thin <2 KB structural projection over CodeGraphCache (zero-vector)."""
 
-    def __init__(self, root_dir: str = ".", max_chars: int = 2048) -> None:
+    def __init__(
+        self,
+        root_dir: str = ".",
+        max_chars: int = 2048,
+        cache: CodeGraphCache | None = None,
+    ) -> None:
         self.root_dir = Path(root_dir).resolve()
         self.max_chars = max_chars
+        self._cache = cache
+
+    def _get_cache(self) -> CodeGraphCache:
+        if self._cache is None:
+            self._cache = CodeGraphCache(
+                self.root_dir,
+                include_tests=True,
+                include_docs=False,
+            )
+        return self._cache
 
     def build(self) -> str:
-        """Scan workspace and generate an indented symbol outline.
-
-        Returns:
-            Concise text map of classes, methods, and functions capped at max_chars.
-        """
-        files = self._collect_source_files()
+        """Project cached graph symbols into a <2 KB indented outline."""
         lines: list[str] = ["[Codebase Architecture Map]"]
-        total_symbols = 0
+        file_symbols = self._collect_all_file_symbols()
 
-        for file_path in files:
-            rel_path = file_path.relative_to(self.root_dir).as_posix()
-            symbols = self._extract_symbols(file_path)
-            if not symbols:
-                continue
-
-            total_symbols += len(symbols)
+        for rel_path, symbols in file_symbols:
             lines.append(f"{rel_path}:")
             for sym in symbols:
                 lines.append(f"  {sym}")
@@ -80,72 +88,63 @@ class RepoMapBuilder:
 
     def count_symbols(self) -> tuple[int, int]:
         """Return (file_count, symbol_count) discovered in the workspace."""
-        files = self._collect_source_files()
-        symbol_count = 0
-        file_count = 0
-        for f in files:
-            syms = self._extract_symbols(f)
-            if syms:
-                file_count += 1
-                symbol_count += len(syms)
+        file_symbols = self._collect_all_file_symbols()
+        file_count = len(file_symbols)
+        symbol_count = sum(len(syms) for _, syms in file_symbols)
         return file_count, symbol_count
 
-    def _collect_source_files(self) -> list[Path]:
-        """Find source code files respecting ignore patterns and priorities."""
-        discovered: list[Path] = []
+    def _collect_all_file_symbols(self) -> list[tuple[str, list[str]]]:
         if not self.root_dir.is_dir():
-            return discovered
+            return []
 
+        by_file: dict[str, list[str]] = {}
+
+        cache = self._get_cache()
+        cache.update()
+        graph = cache.load_graph()
+
+        py_nodes_by_file: dict[str, list[Node]] = {}
+        for node in graph.nodes(NodeKind.SYMBOL):
+            if not node.path or not node.path.endswith(".py"):
+                continue
+            rel = node.path.replace("\\", "/")
+            py_nodes_by_file.setdefault(rel, []).append(node)
+
+        for rel, nodes in py_nodes_by_file.items():
+            nodes.sort(key=lambda n: (int(n.metadata.get("start_line") or 0), n.id))
+            formatted: list[str] = []
+            for node in nodes:
+                sig = str(node.metadata.get("signature") or node.name)
+                if node.metadata.get("symbol_type") == "method":
+                    sig = re.sub(r"\(\s*self\s*,?\s*", "(", sig, count=1)
+                    formatted.append(f"  {sig}")
+                else:
+                    formatted.append(sig)
+            if formatted:
+                by_file[rel] = formatted
+
+        for path in self._collect_polyglot_files():
+            rel = path.relative_to(self.root_dir).as_posix()
+            syms = self._extract_regex_symbols(path)
+            if syms:
+                by_file[rel] = syms
+
+        def _sort_key(item: tuple[str, list[str]]) -> tuple[int, str]:
+            rel = item[0]
+            priority = 0 if Path(rel).name in _PRIORITY_FILENAMES else 1
+            return priority, rel
+
+        return sorted(by_file.items(), key=_sort_key)
+
+    def _collect_polyglot_files(self) -> list[Path]:
+        discovered: list[Path] = []
         for path in self.root_dir.rglob("*"):
             if any(part in _DEFAULT_IGNORED_DIRS for part in path.parts):
                 continue
-            if path.is_file() and path.suffix in {".py", ".cs", ".ts", ".js", ".rs", ".go"}:
-                if path.stat().st_size <= 500_000:  # Skip files > 500KB
+            if path.is_file() and path.suffix in _POLYGLOT_SUFFIXES:
+                if path.stat().st_size <= 500_000:
                     discovered.append(path)
-
-        def _sort_key(p: Path) -> tuple[int, str]:
-            priority = 0 if p.name in _PRIORITY_FILENAMES else 1
-            return priority, p.as_posix()
-
-        discovered.sort(key=_sort_key)
         return discovered
-
-    def _extract_symbols(self, file_path: Path) -> list[str]:
-        """Extract function and class signatures from a source file."""
-        if file_path.suffix == ".py":
-            return self._extract_python_symbols(file_path)
-        return self._extract_regex_symbols(file_path)
-
-    def _extract_python_symbols(self, file_path: Path) -> list[str]:
-        symbols: list[str] = []
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
-            tree = ast.parse(content, filename=str(file_path))
-        except (SyntaxError, UnicodeDecodeError, OSError):
-            return symbols
-
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef):
-                bases = [self._format_node_expr(b) for b in node.bases]
-                base_str = f"({', '.join(bases)})" if bases else ""
-                symbols.append(f"class {node.name}{base_str}")
-                for sub in node.body:
-                    if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef):
-                        prefix = "async def" if isinstance(sub, ast.AsyncFunctionDef) else "def"
-                        args = [a.arg for a in sub.args.args if a.arg != "self"]
-                        arg_str = ", ".join(args[:4])
-                        if len(sub.args.args) > 5:
-                            arg_str += ", ..."
-                        symbols.append(f"  {prefix} {sub.name}({arg_str})")
-            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-                args = [a.arg for a in node.args.args]
-                arg_str = ", ".join(args[:4])
-                if len(node.args.args) > 4:
-                    arg_str += ", ..."
-                symbols.append(f"{prefix} {node.name}({arg_str})")
-
-        return symbols
 
     def _extract_regex_symbols(self, file_path: Path) -> list[str]:
         symbols: list[str] = []
@@ -154,7 +153,6 @@ class RepoMapBuilder:
         except OSError:
             return symbols
 
-        # Match class/interface and function headers across C#, TS, Go, Rust
         pattern = re.compile(
             r"^\s*(public|private|protected|export|fn)?\s*"
             r"(class|interface|struct|enum|def|func|fn)\s+([A-Za-z0-9_]+)",
@@ -167,10 +165,3 @@ class RepoMapBuilder:
             if len(symbols) >= 12:
                 break
         return symbols
-
-    def _format_node_expr(self, node: ast.expr) -> str:
-        if isinstance(node, ast.Name):
-            return node.id
-        if isinstance(node, ast.Attribute):
-            return f"{self._format_node_expr(node.value)}.{node.attr}"
-        return ""
