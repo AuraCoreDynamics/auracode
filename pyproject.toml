@@ -49,6 +49,7 @@ dependencies = [
     "PyYAML>=6.0",
     "rich>=13.0",
     "httpx>=0.25",
+    "aurarouter>=0.7",
 ]
 
 [project.optional-dependencies]
@@ -83,14 +84,22 @@ Documentation = "https://github.com/AuraCoreDynamics/auracode#readme"
 
 [project.scripts]
 auracode = "auracode.cli:main"
-black = "black_framework.cli:main"
+black = "auracode.black.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-auracode = ["py.typed", "assets/*.gguf", "assets/ui/*", "ci/*.json", "grid/proto/*.proto"]
-black_framework = ["framework_registry.yaml", "schemas/*.json", "packs/*.md"]
+auracode = [
+    "py.typed",
+    "assets/*.gguf",
+    "assets/ui/*",
+    "ci/*.json",
+    "grid/proto/*.proto",
+    "black/framework_registry.yaml",
+    "black/schemas/*.json",
+    "black/packs/*.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -107,5 +116,6 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "W", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
+"src/auracode/black/**" = ["E501"]
 "src/black_framework/**" = ["E501"]
 "tests/black_framework/**" = ["E402", "E501"]

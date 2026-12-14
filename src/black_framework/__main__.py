@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import sys
-
-from black_framework.cli import main
+from auracode.black.cli import main
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
