@@ -117,12 +117,44 @@ def build_file_constraints(context: SessionContext | None) -> list[dict[str, str
     ]
 
 
+ROLE_FALLBACK_ALIASES: dict[str, str] = {
+    "coder": "coding",
+    "coding": "coder",
+    "slm_fast": "router",
+    "slm_sidecar": "router",
+}
+
+
 def map_intent_to_role(intent: RequestIntent) -> str:
     """Return the AuraRouter role name for *intent*.
 
     Falls back to ``"reasoning"`` for unknown intents.
     """
     return INTENT_ROLE_MAP.get(intent, "reasoning")
+
+
+def resolve_role_with_fallback(role: str, get_role_chain: Any) -> str:
+    """Resolve *role* against a ``ConfigLoader.get_role_chain`` callable.
+
+    - If ``role`` has a non-empty chain, return ``role``.
+    - If ``role == "coder"`` and ``"coder"`` is empty, fall back to ``"coding"``.
+    - If ``role in ("slm_fast", "slm_sidecar")`` and empty, fall back to ``"router"``.
+    """
+    try:
+        if get_role_chain(role):
+            return role
+    except Exception:
+        pass
+    fallback = ROLE_FALLBACK_ALIASES.get(role)
+    if fallback:
+        try:
+            if get_role_chain(fallback):
+                return fallback
+        except Exception:
+            pass
+        if role in ("coder", "slm_fast", "slm_sidecar"):
+            return fallback
+    return role
 
 
 def map_intent_to_capabilities(intent: RequestIntent) -> list[str]:

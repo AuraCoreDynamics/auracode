@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from typing import Any
 
 import structlog
 
 from auracode.models.context import SessionContext
+from auracode.models.fmoe import (
+    FabricTelemetrySnapshot,
+    LaneDispatchContext,
+    LanePriority,
+    RouteBudgetProfile,
+)
 from auracode.models.request import (
     DegradationNotice,
     ExecutionMode,
@@ -29,7 +36,9 @@ from auracode.routing.intent_map import (
     build_file_constraints,
     map_intent_to_capabilities,
     map_intent_to_role,
+    resolve_role_with_fallback,
 )
+from auracode.routing.profiles import apply_coding_profile
 
 log = structlog.get_logger()
 
@@ -55,14 +64,48 @@ class EmbeddedRouterBackend(BaseRouterBackend):
     even when AuraRouter is not installed (tests mock the imports).
     """
 
-    def __init__(self, config_path: str | None = None) -> None:
+    def __init__(
+        self,
+        config_path: str | None = None,
+        route_profile: str | None = None,
+    ) -> None:
         super().__init__()
         from aurarouter.config import ConfigLoader
         from aurarouter.fabric import ComputeFabric
 
         self._config_loader = ConfigLoader(config_path=config_path)
+        self._route_profile_override = route_profile
+        if route_profile is not None:
+            apply_coding_profile(self._config_loader, route_profile)
         self._fabric = ComputeFabric(config=self._config_loader)
         self._last_route_options: dict[str, Any] = {}
+
+    def _resolve_role(self, role: str) -> str:
+        """Resolve role name with ``coder -> coding`` and SLM fallbacks."""
+        return resolve_role_with_fallback(role, self._config_loader.get_role_chain)
+
+    def _get_route_profile(self) -> str:
+        """Read active ``route_profile`` from ConfigLoader or override."""
+        if hasattr(self._config_loader, "get_fmoe_config"):
+            try:
+                fmoe_cfg = self._config_loader.get_fmoe_config()
+                if isinstance(fmoe_cfg, dict) and isinstance(fmoe_cfg.get("route_profile"), str):
+                    return fmoe_cfg["route_profile"]
+            except Exception:
+                log.debug("routing.embedded.get_fmoe_config_error", exc_info=True)
+        if hasattr(self._config_loader, "get_route_profile"):
+            try:
+                rp = self._config_loader.get_route_profile()
+                if isinstance(rp, str) and rp:
+                    return rp
+            except Exception:
+                log.debug("routing.embedded.get_route_profile_error", exc_info=True)
+        raw_cfg = getattr(self._config_loader, "config", None)
+        if isinstance(raw_cfg, dict):
+            fmoe_raw = raw_cfg.get("fmoe")
+            if isinstance(fmoe_raw, dict) and isinstance(fmoe_raw.get("route_profile"), str):
+                return fmoe_raw["route_profile"]
+        return self._route_profile_override or "standard"
 
     # ------------------------------------------------------------------ #
     # Routing hints
@@ -222,9 +265,107 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         context: SessionContext | None = None,
         options: dict[str, Any] | None = None,
     ) -> RouteResult:
-        role = map_intent_to_role(intent)
+        return await self._execute_route(
+            prompt=prompt,
+            intent=intent,
+            context=context,
+            options=options,
+            lane_context=None,
+            cancel_event=None,
+        )
 
-        route_options = self._build_route_options(intent, context, options)
+    async def dispatch_lane(
+        self,
+        prompt: str,
+        intent: RequestIntent,
+        context: SessionContext | None = None,
+        lane_context: LaneDispatchContext | None = None,
+        options: dict[str, Any] | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RouteResult:
+        """Dispatch a lane-aware prompt over ComputeFabric with isolation & cancellation."""
+        return await self._execute_route(
+            prompt=prompt,
+            intent=intent,
+            context=context,
+            options=options,
+            lane_context=lane_context,
+            cancel_event=cancel_event,
+        )
+
+    async def _execute_route(
+        self,
+        prompt: str,
+        intent: RequestIntent,
+        context: SessionContext | None = None,
+        options: dict[str, Any] | None = None,
+        lane_context: LaneDispatchContext | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RouteResult:
+        if cancel_event is not None and cancel_event.is_set():
+            return RouteResult(
+                content="",
+                model_used="cancelled",
+                metadata={
+                    "skipped": True,
+                    "reason": "cancelled_pre_dispatch",
+                    "lane_context": lane_context.model_dump() if lane_context else None,
+                },
+            )
+
+        role = self._resolve_role(map_intent_to_role(intent))
+
+        merged_caller_options = dict(options or {})
+        lane_ctx_dict: dict[str, Any] | None = None
+        if lane_context is not None:
+            lane_ctx_dict = lane_context.model_dump()
+            merged_caller_options.setdefault("lane_context", lane_ctx_dict)
+            if lane_context.system_prefix is not None:
+                merged_caller_options.setdefault("system_prefix", lane_context.system_prefix)
+            if lane_context.static_prefix_chars:
+                merged_caller_options.setdefault(
+                    "static_prefix_chars", lane_context.static_prefix_chars
+                )
+            if lane_context.focus_symbols:
+                merged_caller_options.setdefault("focus_symbols", list(lane_context.focus_symbols))
+
+        # Enforce BACKGROUND_SIDECAR local-only isolation
+        chain_override: list[str] | None = None
+        if (
+            lane_context is not None
+            and lane_context.lane_priority == LanePriority.BACKGROUND_SIDECAR
+            and not lane_context.allow_cloud_sidecar
+        ):
+            local_chain = (
+                list(self._fabric.get_local_chain(role))
+                if hasattr(self._fabric, "get_local_chain")
+                else []
+            )
+            if not local_chain:
+                return RouteResult(
+                    content="",
+                    model_used="skipped",
+                    metadata={
+                        "skipped": True,
+                        "reason": "no_local_models_for_background_sidecar",
+                        "role": role,
+                        "lane_context": lane_ctx_dict,
+                    },
+                    degradations=[
+                        DegradationNotice(
+                            capability="background_sidecar",
+                            requested="local_only",
+                            actual="skipped",
+                            reason=(
+                                f"No local models available for role '{role}' "
+                                "with allow_cloud_sidecar=False."
+                            ),
+                        )
+                    ],
+                )
+            chain_override = local_chain
+
+        route_options = self._build_route_options(intent, context, merged_caller_options)
         self._last_route_options = route_options
 
         # Capability negotiation: check requested mode/routing against fabric.
@@ -255,11 +396,26 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         hints_prefix = self._routing_hints_prefix(route_options)
         full_prompt = hints_prefix + context_prefix + prompt
 
+        exec_kwargs: dict[str, Any] = {"options": route_options}
+        try:
+            sig = inspect.signature(self._fabric.execute)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if chain_override is not None and ("chain_override" in params or has_var_kw):
+                exec_kwargs["chain_override"] = chain_override
+            if lane_ctx_dict is not None and ("lane_context" in params or has_var_kw):
+                exec_kwargs["lane_context"] = lane_ctx_dict
+        except (TypeError, ValueError):
+            if chain_override is not None:
+                exec_kwargs["chain_override"] = chain_override
+            if lane_ctx_dict is not None:
+                exec_kwargs["lane_context"] = lane_ctx_dict
+
         fabric_result = await asyncio.to_thread(
             self._fabric.execute,
             role,
             full_prompt,
-            options=route_options,
+            **exec_kwargs,
         )
 
         if fabric_result is None:
@@ -388,6 +544,108 @@ class EmbeddedRouterBackend(BaseRouterBackend):
         except Exception:
             log.debug("routing.embedded._get_active_analyzer_id_error", exc_info=True)
             return None
+
+    async def negotiate_budget(
+        self,
+        role: str = "coding",
+        estimated_tokens: int = 0,
+        context_limit: int | None = None,
+    ) -> RouteBudgetProfile:
+        """Negotiate input budget with ``ComputeFabric`` and derive ``compaction_bias``."""
+        resolved_role = self._resolve_role(role)
+        route_profile = self._get_route_profile()
+
+        raw: dict[str, Any] | None = None
+        if hasattr(self._fabric, "negotiate_budget"):
+            try:
+                res = await asyncio.to_thread(
+                    self._fabric.negotiate_budget,
+                    resolved_role,
+                    requested_input_tokens=estimated_tokens,
+                )
+                if isinstance(res, dict):
+                    raw = res
+            except Exception:
+                log.debug("routing.embedded.negotiate_budget_error", exc_info=True)
+
+        if raw is None:
+            fallback = await super().negotiate_budget(
+                role=resolved_role,
+                estimated_tokens=estimated_tokens,
+                context_limit=context_limit,
+            )
+            return fallback.model_copy(update={"route_profile": route_profile})
+
+        available = int(raw.get("available_input_budget", 0))
+        headroom = float(raw.get("headroom_score", 1.0))
+        if available <= 16_000:
+            bias = "micro_slice"
+        elif available >= 128_000 and headroom >= 0.5:
+            bias = "mega_context"
+        else:
+            bias = "balanced"
+
+        return RouteBudgetProfile(
+            available_input_budget=available,
+            effective_context_limit=int(
+                raw.get("effective_context_limit", context_limit or available)
+            ),
+            remaining_input_headroom=int(raw.get("remaining_input_headroom", available)),
+            per_lane_input_budget=int(raw.get("per_lane_input_budget", available)),
+            headroom_score=headroom,
+            recommended_concurrency_slots=int(raw.get("recommended_concurrency_slots", 1)),
+            is_cloud=bool(raw.get("is_cloud", False)),
+            unbounded=bool(raw.get("unbounded", False)),
+            fits_budget=bool(raw.get("fits_budget", True)),
+            route_profile=route_profile,
+            compaction_bias=bias,  # type: ignore[arg-type]
+        )
+
+    async def get_fabric_telemetry(self) -> FabricTelemetrySnapshot:
+        """Return live ``ComputeFabric`` telemetry, enforcing ``monolithic`` SLM bypass."""
+        route_profile = self._get_route_profile()
+        raw: dict[str, Any] | None = None
+        if hasattr(self._fabric, "get_fabric_telemetry"):
+            try:
+                res = await asyncio.to_thread(self._fabric.get_fabric_telemetry)
+                if isinstance(res, dict):
+                    raw = res
+            except Exception:
+                log.debug("routing.embedded.get_fabric_telemetry_error", exc_info=True)
+
+        if raw is None:
+            fallback = await super().get_fabric_telemetry()
+            if route_profile == "monolithic":
+                return fallback.model_copy(
+                    update={
+                        "route_profile": route_profile,
+                        "slm_pool_available": False,
+                        "slm_idle_slots": 0,
+                    }
+                )
+            return fallback.model_copy(update={"route_profile": route_profile})
+
+        local_count = int(raw.get("local_models_available", raw.get("local_models_count", 0)))
+        cloud_count = int(raw.get("cloud_models_available", raw.get("cloud_models_count", 0)))
+        slots = raw.get("slots") if isinstance(raw.get("slots"), dict) else {}
+        slm_idle = int(slots.get("available_slots", 0))
+        rec_slots = int(slots.get("recommended_concurrency", max(1, slm_idle)))
+        slm_available = bool(raw.get("slm_available", local_count > 0))
+
+        if route_profile == "monolithic":
+            slm_available = False
+            slm_idle = 0
+
+        return FabricTelemetrySnapshot(
+            route_profile=route_profile,
+            slm_pool_available=slm_available,
+            slm_idle_slots=slm_idle,
+            cloud_available=cloud_count > 0,
+            local_models_count=local_count,
+            cloud_models_count=cloud_count,
+            recommended_concurrency_slots=max(1, rec_slots),
+            metadata=dict(raw),
+        )
 
     async def get_capabilities(self) -> list[BackendCapability]:
         """Return capabilities supported by the embedded fabric."""
