@@ -221,8 +221,7 @@ async def test_mcp_server_registers_and_executes_v2_tools(tmp_path: Path) -> Non
     (tmp_path / "mod.py").write_text("def hello():\n    return 'hi'\n", encoding="utf-8")
     engine = AuraCodeEngine(AuraCodeConfig(), _StubRouter())
     server = create_mcp_server(engine)
-    if server is None:
-        pytest.skip("mcp package not installed")
+    assert server is not None, "FastMCP server should be created when mcp is installed"
 
     tools = {t.name: t for t in await server.list_tools()}
     for name in (
