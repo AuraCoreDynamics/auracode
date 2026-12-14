@@ -14,7 +14,7 @@ build:
   script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
   entry_points:
     - auracode = auracode.cli:main
-    - black = black_framework.cli:main
+    - black = auracode.black.cli:main
 
 requirements:
   host:
@@ -34,6 +34,7 @@ requirements:
 test:
   imports:
     - auracode
+    - auracode.black
     - black_framework
   requires:
     - pip

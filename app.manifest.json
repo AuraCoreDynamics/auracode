@@ -13,9 +13,9 @@
       "mode": "LocalOnly",
       "runtime": "Python",
       "pythonConfig": {
-        "scriptPath": "src/black_framework/cli.py",
+        "scriptPath": "src/auracode/black/cli.py",
         "pythonExecutable": "python",
-        "arguments": "-m black_framework.cli ui --port 8765",
+        "arguments": "-m auracode.black.cli ui --port 8765",
         "managedVenv": "auracore",
         "managedVenvName": "auracore"
       }
@@ -38,7 +38,7 @@
     {
       "name": "workbench",
       "context": "Python",
-      "entryCommand": "python -m black_framework.cli ui --port {port}",
+      "entryCommand": "python -m auracode.black.cli ui --port {port}",
       "description": "Launch Unified AuraCode & BLACK Oversight Workbench"
     }
   ],
@@ -47,9 +47,9 @@
       "stable"
     ],
     "artifacts": [
-      "src/black_framework/schemas/*.json",
-      "src/black_framework/framework_registry.yaml",
-      "src/black_framework/packs/*.md"
+      "src/auracode/black/schemas/*.json",
+      "src/auracode/black/framework_registry.yaml",
+      "src/auracode/black/packs/*.md"
     ],
     "skills": [
       "skills/black",
@@ -60,7 +60,7 @@
       "skills/black-preflight-and-redteam",
       "skills/black-sync-skills"
     ],
-    "entrypointCommand": "python -m black_framework.cli ui --port {port}",
+    "entrypointCommand": "python -m auracode.black.cli ui --port {port}",
     "defaultPort": 8765,
     "managedVenvName": "auracore",
     "compatibleMvenvs": [
