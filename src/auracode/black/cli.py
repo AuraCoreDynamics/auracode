@@ -30,7 +30,7 @@ from auracode.black.feedback import (
 )
 from auracode.black.hooks import dispatch_pre_push, install_pre_push_hook
 from auracode.black.importer import import_project
-from auracode.black.planner import compute_plan_waves, scaffold_scoring
+from auracode.black.planner import compute_plan_waves, inject_scope_amendment, scaffold_scoring
 from auracode.black.preflight_audit import main as preflight_main
 from auracode.black.recon import build_seam_inventory
 from auracode.black.redteam_harness import main as redteam_main
@@ -136,12 +136,67 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_resume.add_argument("--json", action="store_true", dest="as_json")
 
-    p_ca = sub.add_parser("co-architect", help="Record an in-the-loop Co-Architect decision")
+    p_ca = sub.add_parser(
+        "co-architect",
+        help="Record an in-the-loop Co-Architect decision or propose a scope amendment",
+    )
+    p_ca.add_argument(
+        "action",
+        nargs="?",
+        default=None,
+        choices=["propose"],
+        help="Optional action ('propose' for scope amendment; omit to record decision)",
+    )
     p_ca.add_argument("--effort", required=True, help="Effort ID")
-    p_ca.add_argument("--topic", required=True, help="Decision topic")
-    p_ca.add_argument("--decision", required=True, help="Settled decision")
-    p_ca.add_argument("--rationale", default="", help="Decision rationale")
+    p_ca.add_argument("--topic", default=None, help="Decision topic")
+    p_ca.add_argument("--decision", default=None, help="Settled decision")
+    p_ca.add_argument("--rationale", default="", help="Decision or amendment rationale")
+    p_ca.add_argument("--title", default=None, help="Scope amendment title (for propose)")
+    p_ca.add_argument(
+        "--workstreams-json",
+        default=None,
+        help="JSON array of workstreams (for propose)",
+    )
+    p_ca.add_argument(
+        "--workstreams-file",
+        type=Path,
+        default=None,
+        help="Path to JSON file containing workstreams array (for propose)",
+    )
+    p_ca.add_argument(
+        "--workstream-name", default=None, help="Single workstream name (for propose)"
+    )
+    p_ca.add_argument(
+        "--hint",
+        action="append",
+        default=[],
+        help="Touched file hint for single workstream (repeatable, for propose)",
+    )
+    p_ca.add_argument(
+        "--criteria",
+        action="append",
+        default=[],
+        help="Acceptance criterion for single workstream (repeatable, for propose)",
+    )
+    p_ca.add_argument("--profile", default="domain-builder", help="Workstream agent profile")
+    p_ca.add_argument("--proposed-by", default="co-architect", help="Proposer identity")
     p_ca.add_argument("--json", action="store_true", dest="as_json")
+
+    p_dp = sub.add_parser("decision-packet", help="List or resolve Co-Architect DecisionPackets")
+    dp_sub = p_dp.add_subparsers(dest="dp_action", required=True)
+    p_dp_list = dp_sub.add_parser("list", help="List DecisionPackets")
+    p_dp_list.add_argument("--effort", default=None, help="Filter by effort ID")
+    p_dp_list.add_argument(
+        "--status", choices=["OPEN", "RESOLVED", "DISMISSED"], default=None, help="Filter by status"
+    )
+    p_dp_list.add_argument("--json", action="store_true", dest="as_json")
+
+    p_dp_res = dp_sub.add_parser("resolve", help="Resolve or dismiss a DecisionPacket")
+    p_dp_res.add_argument("--packet-id", "--packet", required=True, dest="packet_id")
+    p_dp_res.add_argument("--option", "--chosen-option", default=None, dest="chosen_option")
+    p_dp_res.add_argument("--notes", "--resolution-notes", default="", dest="notes")
+    p_dp_res.add_argument("--status", choices=["RESOLVED", "DISMISSED"], default="RESOLVED")
+    p_dp_res.add_argument("--json", action="store_true", dest="as_json")
 
     p_turn = sub.add_parser(
         "record-turn", help="Record immutable ExecutionRecord / ValidationResult"
@@ -695,6 +750,7 @@ def main(argv: list[str] | None = None) -> int:
             "parity",
             "gate",
             "graph",
+            "inject",
             "delete",
         ],
         default="list",
@@ -718,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     p_epic.add_argument("--reviewer", default="human-gate-keeper", help="Gate reviewer name")
     p_epic.add_argument("--gate-action", choices=["create", "approve"], default="approve")
     p_epic.add_argument("--out", type=Path, default=None, help="Output file for graph export")
+    p_epic.add_argument("--amendment", default=None, help="Scope amendment ID to inject")
     p_epic.add_argument("--json", action="store_true", dest="as_json")
 
     p_e2e = sub.add_parser(
@@ -1324,6 +1381,45 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.subcommand == "co-architect":
         store = BlackStore(args.black_home)
+        if args.action == "propose":
+            if not args.title:
+                print("Error: --title is required for 'co-architect propose'", file=sys.stderr)
+                return 1
+            if args.workstreams_file is not None:
+                workstreams = json.loads(args.workstreams_file.read_text(encoding="utf-8"))
+            elif args.workstreams_json is not None:
+                workstreams = json.loads(args.workstreams_json)
+            elif args.workstream_name:
+                workstreams = [
+                    {
+                        "name": args.workstream_name,
+                        "profile": args.profile,
+                        "touched_file_hints": list(args.hint),
+                        "acceptance_criteria": list(args.criteria),
+                    }
+                ]
+            else:
+                print(
+                    "Error: --workstreams-json, --workstreams-file, or --workstream-name is required",
+                    file=sys.stderr,
+                )
+                return 1
+            res = store.propose_amendment(
+                args.effort,
+                args.title,
+                args.rationale,
+                workstreams,
+                proposed_by=args.proposed_by,
+            )
+            if args.as_json:
+                _print_json(res)
+            else:
+                print(f"Proposed scope amendment {res['amendment_id']}: {res['title']}")
+            return 0
+
+        if not args.topic or not args.decision:
+            print("Error: --topic and --decision are required", file=sys.stderr)
+            return 1
         res = store.record_co_architect_decision(
             args.effort, args.topic, args.decision, rationale=args.rationale
         )
@@ -1332,6 +1428,33 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"Recorded decision {res['id']} on '{args.topic}'")
         return 0
+
+    if args.subcommand == "decision-packet":
+        store = BlackStore(args.black_home)
+        if args.dp_action == "list":
+            packets = store.list_decision_packets(effort_id=args.effort, status=args.status)
+            if args.as_json:
+                _print_json(packets)
+            else:
+                for pkt in packets:
+                    print(
+                        f"{pkt['packet_id']} [{pkt['status']}] {pkt['trigger']}: {pkt['summary']}"
+                    )
+            return 0
+        if args.dp_action == "resolve":
+            res = store.resolve_decision_packet(
+                args.packet_id,
+                args.chosen_option,
+                resolution_notes=args.notes,
+                status=args.status,
+            )
+            if args.as_json:
+                _print_json(res)
+            else:
+                print(
+                    f"DecisionPacket {res['packet_id']} -> {res['status']} (option={res['chosen_option']})"
+                )
+            return 0
 
     if args.subcommand == "record-turn":
         store = BlackStore(args.black_home)
@@ -2230,6 +2353,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Exported Mermaid DAG to {args.out}")
             else:
                 print(mermaid)
+            return 0
+
+        elif action == "inject":
+            if not args.effort or not args.amendment:
+                print("Error: --effort and --amendment are required for inject", file=sys.stderr)
+                return 1
+            res = inject_scope_amendment(store, args.effort, args.amendment)
+            if args.as_json:
+                _print_json(res)
+            else:
+                print(
+                    f"[BLACK EPIC] Injected amendment {res['amendment_id']} "
+                    f"(affected={res['affected_task_groups']}, spawned={res['spawned_task_groups']})"
+                )
             return 0
 
         elif action == "delete":

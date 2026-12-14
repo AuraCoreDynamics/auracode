@@ -338,6 +338,46 @@ CREATE TABLE IF NOT EXISTS ops_anomalies (
 );
 CREATE INDEX IF NOT EXISTS idx_ops_anomalies_proj_status
     ON ops_anomalies(project_slug, status, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS scope_amendments (
+    amendment_id TEXT PRIMARY KEY,
+    effort_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    rationale TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PROPOSED',
+    workstreams_json TEXT NOT NULL DEFAULT '[]',
+    affected_task_groups_json TEXT NOT NULL DEFAULT '[]',
+    spawned_task_groups_json TEXT NOT NULL DEFAULT '[]',
+    proposed_by TEXT NOT NULL DEFAULT 'co-architect',
+    resolved_by TEXT,
+    resolution_notes TEXT,
+    file_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    FOREIGN KEY(effort_id) REFERENCES efforts(effort_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scope_amendments_effort
+    ON scope_amendments(effort_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS decision_packets (
+    packet_id TEXT PRIMARY KEY,
+    effort_id TEXT NOT NULL,
+    task_group_id TEXT,
+    phase_id TEXT,
+    trigger TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    context_json TEXT NOT NULL DEFAULT '{}',
+    options_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'OPEN',
+    chosen_option TEXT,
+    resolution_notes TEXT,
+    file_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    FOREIGN KEY(effort_id) REFERENCES efforts(effort_id)
+);
+CREATE INDEX IF NOT EXISTS idx_decision_packets_effort
+    ON decision_packets(effort_id, status, created_at);
 """
 
 
@@ -1473,6 +1513,476 @@ class BlackStore:
                 params = (effort_id,)
             q += " ORDER BY created_at DESC"
             return [dict(r) for r in conn.execute(q, params).fetchall()]
+
+    # ── Scope Amendments & Decision Packets (Mid-Flight Re-Weave) ────────
+
+    def propose_amendment(
+        self,
+        effort_id: str,
+        title: str,
+        rationale: str,
+        workstreams: list[dict[str, Any]],
+        proposed_by: str = "co-architect",
+    ) -> dict[str, Any]:
+        """Propose a mid-flight scope amendment and persist its JSON artifact."""
+        now = _utc_now()
+        amendment_id = f"amd_{uuid.uuid4().hex[:10]}"
+        doc: dict[str, Any] = {
+            "amendment_id": amendment_id,
+            "effort_id": effort_id,
+            "title": title,
+            "rationale": rationale,
+            "status": "PROPOSED",
+            "workstreams": list(workstreams),
+            "affected_task_groups": [],
+            "spawned_task_groups": [],
+            "proposed_by": proposed_by,
+            "resolved_by": None,
+            "resolution_notes": None,
+            "created_at": now,
+            "resolved_at": None,
+        }
+        from auracode.black.validators import validate_against_schema
+
+        errs = validate_against_schema(doc, "scope-amendment")
+        if errs:
+            raise ValueError(f"ScopeAmendmentProposal validation failed: {'; '.join(errs)}")
+
+        with self._connect(write=True) as conn:
+            eff = self._get_effort_row(conn, effort_id)
+            artifact_path = Path(eff["effort_dir"]) / "handoffs" / f"{amendment_id}.amendment.json"
+            _atomic_write_text(artifact_path, json.dumps(doc, indent=2))
+            conn.execute(
+                """
+                INSERT INTO scope_amendments (
+                    amendment_id, effort_id, title, rationale, status,
+                    workstreams_json, affected_task_groups_json, spawned_task_groups_json,
+                    proposed_by, resolved_by, resolution_notes, file_path, created_at, resolved_at
+                )
+                VALUES (?, ?, ?, ?, 'PROPOSED', ?, '[]', '[]', ?, NULL, NULL, ?, ?, NULL)
+                """,
+                (
+                    amendment_id,
+                    effort_id,
+                    title,
+                    rationale,
+                    json.dumps(doc["workstreams"]),
+                    proposed_by,
+                    str(artifact_path),
+                    now,
+                ),
+            )
+            conn.execute("UPDATE efforts SET updated_at = ? WHERE effort_id = ?", (now, effort_id))
+            self._append_event(
+                conn,
+                effort_id,
+                "scope_amendment.proposed",
+                proposed_by,
+                {"amendment_id": amendment_id, "title": title, "file_path": str(artifact_path)},
+            )
+        return {**doc, "file_path": str(artifact_path)}
+
+    def resolve_amendment(
+        self,
+        amendment_id: str,
+        status: str,
+        resolved_by: str = "co-architect",
+        resolution_notes: str = "",
+        affected_task_groups: list[str] | None = None,
+        spawned_task_groups: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve a scope amendment (APPROVED | INJECTED | REJECTED)."""
+        valid_statuses = {"PROPOSED", "APPROVED", "INJECTED", "REJECTED"}
+        if status not in valid_statuses:
+            raise ValueError(
+                f"Invalid amendment status '{status}'; expected one of {sorted(valid_statuses)}"
+            )
+
+        now = _utc_now()
+        with self._connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM scope_amendments WHERE amendment_id = ?", (amendment_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown amendment_id: {amendment_id}")
+
+            artifact_path = Path(row["file_path"])
+            if artifact_path.is_file():
+                doc = json.loads(artifact_path.read_text(encoding="utf-8"))
+            else:
+                doc = {
+                    "amendment_id": row["amendment_id"],
+                    "effort_id": row["effort_id"],
+                    "title": row["title"],
+                    "rationale": row["rationale"],
+                    "status": row["status"],
+                    "workstreams": json.loads(row["workstreams_json"]),
+                    "affected_task_groups": json.loads(row["affected_task_groups_json"]),
+                    "spawned_task_groups": json.loads(row["spawned_task_groups_json"]),
+                    "proposed_by": row["proposed_by"],
+                    "resolved_by": row["resolved_by"],
+                    "resolution_notes": row["resolution_notes"],
+                    "created_at": row["created_at"],
+                    "resolved_at": row["resolved_at"],
+                }
+
+            eff_affected = (
+                list(affected_task_groups)
+                if affected_task_groups is not None
+                else list(doc.get("affected_task_groups", []))
+            )
+            eff_spawned = (
+                list(spawned_task_groups)
+                if spawned_task_groups is not None
+                else list(doc.get("spawned_task_groups", []))
+            )
+            doc["status"] = status
+            doc["resolved_by"] = resolved_by
+            doc["resolution_notes"] = resolution_notes
+            doc["affected_task_groups"] = eff_affected
+            doc["spawned_task_groups"] = eff_spawned
+            doc["resolved_at"] = now
+
+            from auracode.black.validators import validate_against_schema
+
+            errs = validate_against_schema(doc, "scope-amendment")
+            if errs:
+                raise ValueError(f"ScopeAmendmentProposal validation failed: {'; '.join(errs)}")
+
+            _atomic_write_text(artifact_path, json.dumps(doc, indent=2))
+            conn.execute(
+                """
+                UPDATE scope_amendments
+                SET status = ?, resolved_by = ?, resolution_notes = ?,
+                    affected_task_groups_json = ?, spawned_task_groups_json = ?, resolved_at = ?
+                WHERE amendment_id = ?
+                """,
+                (
+                    status,
+                    resolved_by,
+                    resolution_notes,
+                    json.dumps(eff_affected),
+                    json.dumps(eff_spawned),
+                    now,
+                    amendment_id,
+                ),
+            )
+            conn.execute(
+                "UPDATE efforts SET updated_at = ? WHERE effort_id = ?", (now, row["effort_id"])
+            )
+            self._append_event(
+                conn,
+                row["effort_id"],
+                f"scope_amendment.{status.lower()}",
+                resolved_by,
+                {
+                    "amendment_id": amendment_id,
+                    "status": status,
+                    "affected_task_groups": eff_affected,
+                    "spawned_task_groups": eff_spawned,
+                },
+            )
+        return {**doc, "file_path": str(artifact_path)}
+
+    def list_amendments(
+        self, effort_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List scope amendments filtered optionally by effort_id and status."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if effort_id:
+            clauses.append("effort_id = ?")
+            params.append(effort_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        q = "SELECT * FROM scope_amendments"
+        if clauses:
+            q += " WHERE " + " AND ".join(clauses)
+        q += " ORDER BY created_at DESC"
+        with self._connect(write=False) as conn:
+            rows = conn.execute(q, tuple(params)).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "amendment_id": r["amendment_id"],
+                        "effort_id": r["effort_id"],
+                        "title": r["title"],
+                        "rationale": r["rationale"],
+                        "status": r["status"],
+                        "workstreams": json.loads(r["workstreams_json"]),
+                        "affected_task_groups": json.loads(r["affected_task_groups_json"]),
+                        "spawned_task_groups": json.loads(r["spawned_task_groups_json"]),
+                        "proposed_by": r["proposed_by"],
+                        "resolved_by": r["resolved_by"],
+                        "resolution_notes": r["resolution_notes"],
+                        "file_path": r["file_path"],
+                        "created_at": r["created_at"],
+                        "resolved_at": r["resolved_at"],
+                    }
+                )
+            return out
+
+    def open_decision_packet(
+        self,
+        effort_id: str,
+        trigger: str,
+        summary: str,
+        options: list[dict[str, Any]],
+        task_group_id: str | None = None,
+        phase_id: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Open a structured Co-Architect DecisionPacket and persist its JSON artifact."""
+        now = _utc_now()
+        packet_id = f"pkt_{uuid.uuid4().hex[:10]}"
+        doc: dict[str, Any] = {
+            "packet_id": packet_id,
+            "effort_id": effort_id,
+            "task_group_id": task_group_id,
+            "phase_id": phase_id,
+            "trigger": trigger,
+            "summary": summary,
+            "context": dict(context or {}),
+            "options": list(options),
+            "status": "OPEN",
+            "chosen_option": None,
+            "resolution_notes": None,
+            "created_at": now,
+            "resolved_at": None,
+        }
+        from auracode.black.validators import validate_against_schema
+
+        errs = validate_against_schema(doc, "decision-packet")
+        if errs:
+            raise ValueError(f"DecisionPacket validation failed: {'; '.join(errs)}")
+
+        with self._connect(write=True) as conn:
+            eff = self._get_effort_row(conn, effort_id)
+            artifact_path = Path(eff["effort_dir"]) / "gates" / f"{packet_id}.decision_packet.json"
+            _atomic_write_text(artifact_path, json.dumps(doc, indent=2))
+            conn.execute(
+                """
+                INSERT INTO decision_packets (
+                    packet_id, effort_id, task_group_id, phase_id, trigger, summary,
+                    context_json, options_json, status, chosen_option, resolution_notes,
+                    file_path, created_at, resolved_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, NULL, ?, ?, NULL)
+                """,
+                (
+                    packet_id,
+                    effort_id,
+                    task_group_id,
+                    phase_id,
+                    trigger,
+                    summary,
+                    json.dumps(doc["context"]),
+                    json.dumps(doc["options"]),
+                    str(artifact_path),
+                    now,
+                ),
+            )
+            conn.execute("UPDATE efforts SET updated_at = ? WHERE effort_id = ?", (now, effort_id))
+            self._append_event(
+                conn,
+                effort_id,
+                "decision_packet.opened",
+                "orchestrator",
+                {
+                    "packet_id": packet_id,
+                    "trigger": trigger,
+                    "summary": summary,
+                    "file_path": str(artifact_path),
+                },
+                tg_id=task_group_id or "",
+            )
+        return {**doc, "file_path": str(artifact_path)}
+
+    def resolve_decision_packet(
+        self,
+        packet_id: str,
+        chosen_option: str | None,
+        resolution_notes: str = "",
+        status: str = "RESOLVED",
+    ) -> dict[str, Any]:
+        """Resolve or dismiss an open DecisionPacket."""
+        if status not in {"RESOLVED", "DISMISSED"}:
+            raise ValueError(
+                f"Invalid DecisionPacket status '{status}'; expected RESOLVED or DISMISSED"
+            )
+
+        now = _utc_now()
+        with self._connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM decision_packets WHERE packet_id = ?", (packet_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown packet_id: {packet_id}")
+
+            artifact_path = Path(row["file_path"])
+            if artifact_path.is_file():
+                doc = json.loads(artifact_path.read_text(encoding="utf-8"))
+            else:
+                doc = {
+                    "packet_id": row["packet_id"],
+                    "effort_id": row["effort_id"],
+                    "task_group_id": row["task_group_id"],
+                    "phase_id": row["phase_id"],
+                    "trigger": row["trigger"],
+                    "summary": row["summary"],
+                    "context": json.loads(row["context_json"]),
+                    "options": json.loads(row["options_json"]),
+                    "status": row["status"],
+                    "chosen_option": row["chosen_option"],
+                    "resolution_notes": row["resolution_notes"],
+                    "created_at": row["created_at"],
+                    "resolved_at": row["resolved_at"],
+                }
+
+            doc["status"] = status
+            doc["chosen_option"] = chosen_option
+            doc["resolution_notes"] = resolution_notes
+            doc["resolved_at"] = now
+
+            from auracode.black.validators import validate_against_schema
+
+            errs = validate_against_schema(doc, "decision-packet")
+            if errs:
+                raise ValueError(f"DecisionPacket validation failed: {'; '.join(errs)}")
+
+            _atomic_write_text(artifact_path, json.dumps(doc, indent=2))
+            conn.execute(
+                """
+                UPDATE decision_packets
+                SET status = ?, chosen_option = ?, resolution_notes = ?, resolved_at = ?
+                WHERE packet_id = ?
+                """,
+                (status, chosen_option, resolution_notes, now, packet_id),
+            )
+            conn.execute(
+                "UPDATE efforts SET updated_at = ? WHERE effort_id = ?", (now, row["effort_id"])
+            )
+            self._append_event(
+                conn,
+                row["effort_id"],
+                f"decision_packet.{status.lower()}",
+                "co-architect",
+                {
+                    "packet_id": packet_id,
+                    "status": status,
+                    "chosen_option": chosen_option,
+                },
+                tg_id=row["task_group_id"] or "",
+            )
+        return {**doc, "file_path": str(artifact_path)}
+
+    def list_decision_packets(
+        self, effort_id: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List DecisionPackets filtered optionally by effort_id and status."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if effort_id:
+            clauses.append("effort_id = ?")
+            params.append(effort_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        q = "SELECT * FROM decision_packets"
+        if clauses:
+            q += " WHERE " + " AND ".join(clauses)
+        q += " ORDER BY created_at DESC"
+        with self._connect(write=False) as conn:
+            rows = conn.execute(q, tuple(params)).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "packet_id": r["packet_id"],
+                        "effort_id": r["effort_id"],
+                        "task_group_id": r["task_group_id"],
+                        "phase_id": r["phase_id"],
+                        "trigger": r["trigger"],
+                        "summary": r["summary"],
+                        "context": json.loads(r["context_json"]),
+                        "options": json.loads(r["options_json"]),
+                        "status": r["status"],
+                        "chosen_option": r["chosen_option"],
+                        "resolution_notes": r["resolution_notes"],
+                        "file_path": r["file_path"],
+                        "created_at": r["created_at"],
+                        "resolved_at": r["resolved_at"],
+                    }
+                )
+            return out
+
+    def apply_plan_amendment(
+        self,
+        effort_id: str,
+        plan_path: Path | str,
+        updated_tgs: list[dict[str, Any]],
+        spawned_tgs: list[dict[str, Any]],
+        amendment_id: str,
+    ) -> None:
+        """Persist updated plan digest and PENDING/spawned task groups after mid-flight re-weave."""
+        now = _utc_now()
+        p = Path(plan_path)
+        plan_sha, plan_mtime = _file_digest_and_mtime(p)
+        with self._connect(write=True) as conn:
+            self._get_effort_row(conn, effort_id)
+            conn.execute(
+                """
+                UPDATE efforts
+                SET plan_path = ?, plan_sha256 = ?, plan_mtime_ns = ?, updated_at = ?
+                WHERE effort_id = ?
+                """,
+                (str(p), plan_sha, plan_mtime, now, effort_id),
+            )
+            for tg in updated_tgs:
+                conn.execute(
+                    """
+                    UPDATE task_groups
+                    SET wave = ?, profile = ?, updated_at = ?
+                    WHERE effort_id = ? AND tg_id = ? AND status = 'PENDING'
+                    """,
+                    (
+                        int(tg.get("wave", 0)),
+                        str(tg.get("profile", "")),
+                        now,
+                        effort_id,
+                        tg["tg_id"],
+                    ),
+                )
+            for tg in spawned_tgs:
+                conn.execute(
+                    """
+                    INSERT INTO task_groups (
+                        effort_id, tg_id, wave, profile, repo_id, status, attempt, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?)
+                    """,
+                    (
+                        effort_id,
+                        tg["tg_id"],
+                        int(tg.get("wave", 0)),
+                        str(tg.get("profile", "domain-builder")),
+                        str(tg.get("repo_id", "")),
+                        now,
+                    ),
+                )
+            self._append_event(
+                conn,
+                effort_id,
+                "plan.amendment_injected",
+                "planner",
+                {
+                    "amendment_id": amendment_id,
+                    "updated_tgs": [t["tg_id"] for t in updated_tgs],
+                    "spawned_tgs": [t["tg_id"] for t in spawned_tgs],
+                },
+            )
 
     def sync_human_edits(self, effort_id: str) -> dict[str, Any]:
         """Detect out-of-band human edits to plan.md or charter.md and re-index DAG tasks."""
