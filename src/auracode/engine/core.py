@@ -311,12 +311,24 @@ class AuraCodeEngine:
     async def get_budget_status(self) -> dict:
         """Return the current budget status from the router."""
         try:
-            # This requires an MCP tool or direct call if embedded
             if hasattr(self.router, "get_budget_status"):
                 return await self.router.get_budget_status()
 
-            # Fallback for MCP-based routers: call a tool if it exists
-            # (Pending: add aurarouter.budget.status MCP tool)
+            # Fallback via FMoE contract (negotiate_budget / telemetry)
+            if hasattr(self.router, "negotiate_budget"):
+                budget = await self.router.negotiate_budget()
+                payload: dict[str, Any] = (
+                    budget.model_dump() if hasattr(budget, "model_dump") else dict(budget)
+                )
+                if hasattr(self.router, "get_fabric_telemetry"):
+                    telemetry = await self.router.get_fabric_telemetry()
+                    payload["telemetry"] = (
+                        telemetry.model_dump()
+                        if hasattr(telemetry, "model_dump")
+                        else dict(telemetry)
+                    )
+                return payload
+
             return {"error": "Budget status not supported by current router"}
         except Exception as e:
             return {"error": str(e)}
