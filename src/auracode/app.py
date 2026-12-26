@@ -120,6 +120,8 @@ def create_application(
         )
     except ImportError:
         log.warning("aurarouter_not_available")
+    except FileNotFoundError as exc:
+        log.warning("aurarouter_config_missing", error=str(exc))
 
     # If grid configured, try failover setup
     default_backend: Any = None
