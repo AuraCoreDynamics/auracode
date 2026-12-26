@@ -900,6 +900,69 @@ def main(argv: list[str] | None = None) -> int:
     p_opst.add_argument("--notes", default="", help="Optional triage notes")
     p_opst.add_argument("--json", action="store_true", dest="as_json")
 
+    p_ctx = sub.add_parser(
+        "context-pack",
+        help="Build a deterministic, secret-redacted, contract-only context pack for handoffs",
+    )
+    p_ctx.add_argument(
+        "--repo",
+        type=Path,
+        action="append",
+        required=True,
+        help="Repository root path (repeatable)",
+    )
+    p_ctx.add_argument(
+        "--include-glob",
+        action="append",
+        default=[],
+        help="Glob filter for source files to contract-extract; supports optional repo_name:glob scoping (repeatable)",
+    )
+    p_ctx.add_argument(
+        "--preset",
+        choices=["none", "seams"],
+        default="none",
+        help="Semantic file selection preset (default: none)",
+    )
+    p_ctx.add_argument(
+        "--include-tests",
+        action="store_true",
+        default=False,
+        help="Include test files/directories (tests/, test_*.py, *_test.py, *.Tests/, *Tests.cs) in contract extraction",
+    )
+    p_ctx.add_argument(
+        "--config-file",
+        type=Path,
+        action="append",
+        default=[],
+        help="Config file to embed as redacted text (repeatable)",
+    )
+    p_ctx.add_argument(
+        "--cli-probe",
+        action="append",
+        default=[],
+        help="Read-only CLI probe command to execute and capture (repeatable)",
+    )
+    p_ctx.add_argument(
+        "--format",
+        choices=["txt", "md", "json"],
+        default="txt",
+        dest="fmt",
+        help="Output format (default: txt)",
+    )
+    p_ctx.add_argument(
+        "--max-kb",
+        type=int,
+        default=80,
+        help="Byte budget in kilobytes (1 KB = 1000 bytes, default: 80)",
+    )
+    p_ctx.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output path (.txt, .md, .json only; .yaml/.yml rejected)",
+    )
+    p_ctx.add_argument("--json", action="store_true", dest="as_json")
+
     args = parser.parse_args(argv)
 
     # ── Dispatch Existing Gates ────────────────────────────────────────────
@@ -2537,6 +2600,65 @@ def main(argv: list[str] | None = None) -> int:
                 f"[BLACK OPS-TRIAGE] {res['anomaly_id']} -> {res['status']} "
                 f"(effort={res['linked_effort_id'] or 'none'})"
             )
+        return 0
+
+    if args.subcommand == "context-pack":
+        from auracode.black.context_pack import (
+            build_context_pack,
+            export_context_pack,
+            render_context_pack,
+        )
+
+        max_bytes = max(0, int(args.max_kb)) * 1000
+        try:
+            if args.out is not None:
+                pack = export_context_pack(
+                    args.repo,
+                    out_path=args.out,
+                    fmt=args.fmt,
+                    include_globs=args.include_glob or None,
+                    include_tests=bool(args.include_tests),
+                    preset=args.preset,
+                    config_files=args.config_file or None,
+                    cli_probes=args.cli_probe or None,
+                    max_bytes=max_bytes,
+                )
+            else:
+                pack = build_context_pack(
+                    args.repo,
+                    include_globs=args.include_glob or None,
+                    include_tests=bool(args.include_tests),
+                    preset=args.preset,
+                    config_files=args.config_file or None,
+                    cli_probes=args.cli_probe or None,
+                    max_bytes=max_bytes,
+                    fmt=args.fmt,
+                )
+        except ValueError as exc:
+            print(f"[BLACK CONTEXT-PACK] ERROR: {exc}", file=sys.stderr)
+            return 1
+
+        if args.as_json:
+            receipt = {
+                "ok": True,
+                "out_path": str(args.out) if args.out is not None else None,
+                "bytes": pack["actual_bytes"],
+                "truncated": pack["truncated"],
+                "redactions_count": pack["redactions_count"],
+                "repos_count": len(pack["repos"]),
+                "contracts_count": sum(len(r["contracts"]) for r in pack["repos"]),
+                "schema_version": pack["schema_version"],
+            }
+            _print_json(receipt)
+        elif args.out is not None:
+            print(
+                f"[BLACK CONTEXT-PACK] Wrote {args.out} "
+                f"({pack['actual_bytes']} bytes, truncated={pack['truncated']}, "
+                f"redactions={pack['redactions_count']})",
+                file=sys.stderr,
+            )
+        else:
+            sys.stdout.write(render_context_pack(pack, args.fmt))
         return 0
 
     return 1

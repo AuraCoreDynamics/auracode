@@ -44,3 +44,9 @@ Do **not** manually count tests, guess wave ordering, or hand-assemble `scoring.
    ```bash
    black route-intent --scoring "<scoring.json>" [--tg "<TG_ID>"] [--prompt "<prompt>"] [--sovereignty auto|none|warn|enforce] --json
    ```
+
+7. **Out-of-Band Co-Architect Context Pack (Redacted, Contract-Only):**
+   ```bash
+   black context-pack --repo "<repo_path>" [--include-glob "*config*.py"] [--include-tests] [--config-file "<path>"] [--cli-probe "<cmd>"] [--format txt|md|json] [--max-kb 80] [--out "<handoff.txt>"] [--json]
+   ```
+   Exports Drive-safe `.txt`, `.md`, or `.json` packs only (`.yaml`/`.yml` paths are rejected).

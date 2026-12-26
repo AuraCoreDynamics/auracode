@@ -33,6 +33,7 @@ description: >-
 | **FMoE Intent & Sovereignty Route** | `black route-intent [--scoring scoring.json] [--tg <TG>] [--prompt "..."] [--sovereignty auto\|none\|warn\|enforce] --json` | Deterministically map Task Group complexity/security/sovereignty into AuraRouter role & retry budget |
 | **Verify & Record Agent Turn** | `black verify-turn --effort <id> --tg <TG> --attempt <N> --json` *(or `black record-turn --er er.json`)* | After each worker turn (synthesizes compliant ER/VR deterministically) |
 | **Bounded Remediation Check** | `black remediate --effort <id> --tg <TG> --repo <path> --cmd "<verify_cmd>" --attempt <N> --max-attempts 3 --json` | Execute bounded self-healing verification gate + auto-emit DER on exhaustion |
+| **Export Context Pack** | `black context-pack --repo <path> [--include-glob <glob>] [--include-tests] [--config-file <path>] [--cli-probe "<cmd>"] [--format txt\|md\|json] [--max-kb 80] [--out <path>] [--json]` | Build secret-redacted, signature-only handoff pack (`.txt`/`.md`/`.json`; `.yaml`/`.yml` rejected) |
 | **Wave Handoff** | `black handoff --effort <id> --wave <W> --summary "..." --artifact "..." --json` | After a wave merges cleanly |
 | **Phase Gate (On-the-Loop)** | `black gate open --effort <id> --phase <label> --item "..." --json` / `black gate approve --gate-id <id> --json` | At phase transitions requiring human sign-off |
 | **Back-Pressure Exception** | `black exception emit --effort <id> --tg <TG> --trigger <T> --constraint "..." --alternative "..." --justification "..." --json` | On architectural conflicts or after 3 failed remediation attempts |
@@ -56,6 +57,6 @@ description: >-
 
 ## 3. Companion Skills
 
-- `black-plan-and-score`: `recon`, `compile-plan`, `waves`, `scaffold-scoring`, `inject-packs`, `route-intent`, `lint-plan`, `diff-contracts`, `redteam --phase pre-dispatch`.
+- `black-plan-and-score`: `recon`, `context-pack`, `compile-plan`, `waves`, `scaffold-scoring`, `inject-packs`, `route-intent`, `lint-plan`, `diff-contracts`, `redteam --phase pre-dispatch`.
 - `black-preflight-and-redteam`: `worktree create/verify/merge`, `lock-tests`, `verify-lock`, `preflight`, `remediate`, `parity`, `self-test`, `test-e2e`, `validate-record`, `verify-turn`, `record-turn`, `redteam --phase post-delivery`.
 - `black-ci-and-repair`: `ci-plan`, `install-hooks`, `repair-check`, `git-poller`, `synthesize-commit`, `ops-ingest`, `ops-anomalies`, `ops-triage`, `doctor`, `deploy`, `sprout`.

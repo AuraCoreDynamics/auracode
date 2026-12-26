@@ -144,4 +144,5 @@ schemas:
   epic: "schemas/epic.schema.json"
   scope_amendment: "schemas/scope-amendment.schema.json"
   decision_packet: "schemas/decision-packet.schema.json"
+  context_pack: "schemas/context_pack.v1.schema.json"
 

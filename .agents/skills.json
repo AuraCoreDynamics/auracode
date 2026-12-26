@@ -3,11 +3,13 @@
     {
       "path": "skills",
       "include_only": [
+        "black",
         "black-orchestrator",
         "black-epic-orchestrator",
         "black-plan-and-score",
         "black-preflight-and-redteam",
-        "black-ci-and-repair"
+        "black-ci-and-repair",
+        "black-sync-skills"
       ]
     }
   ]

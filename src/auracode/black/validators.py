@@ -22,6 +22,8 @@ _KIND_TO_SCHEMA = {
     "amendment": "scope-amendment.schema.json",
     "decision-packet": "decision-packet.schema.json",
     "packet": "decision-packet.schema.json",
+    "context-pack": "context_pack.v1.schema.json",
+    "context_pack": "context_pack.v1.schema.json",
 }
 
 

@@ -33,7 +33,7 @@ _TEST_BADGE_CLAIM_RE = re.compile(
 _SUMMARY_ROW_NUM_RE = re.compile(r"^\s*\|\s*\*\*(\d+)\*\*\s*\|", re.MULTILINE)
 _DETAIL_HEADING_NUM_RE = re.compile(r"^###\s+(\d+)\.\s+(.+)$", re.MULTILINE)
 _MODULE_TOKEN_RE = re.compile(r"\b([a-zA-Z0-9_]+\.py)\b")
-_SCHEMA_TOKEN_RE = re.compile(r"\b([a-zA-Z0-9_-]+\.schema\.json)\b")
+_SCHEMA_TOKEN_RE = re.compile(r"\b([a-zA-Z0-9_.-]+\.schema\.json)\b")
 
 
 def _extract_cli_commands_from_ast(cli_file: Path, repo_root: Path) -> list[dict[str, Any]]:
@@ -362,6 +362,62 @@ def extract_code_catalog(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _extract_skill_manifest(repo_root: Path) -> dict[str, Any]:
+    """Read `.agents/skills.json` and return normalized registered skill names."""
+    manifest_rel = ".agents/skills.json"
+    manifest_path = repo_root / ".agents" / "skills.json"
+    if not manifest_path.is_file():
+        return {
+            "exists": False,
+            "path": manifest_rel,
+            "registered_skills": [],
+            "parse_error": None,
+        }
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        return {
+            "exists": True,
+            "path": manifest_rel,
+            "registered_skills": [],
+            "parse_error": str(exc),
+        }
+
+    if not isinstance(data, dict):
+        return {
+            "exists": True,
+            "path": manifest_rel,
+            "registered_skills": [],
+            "parse_error": "Expected top-level JSON object in .agents/skills.json",
+        }
+
+    registered: set[str] = set()
+    entries = data.get("entries")
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_path = str(entry.get("path", "")).replace("\\", "/").strip("/")
+            if raw_path.startswith("./"):
+                raw_path = raw_path[2:]
+            inc = entry.get("include_only")
+            if raw_path == "skills" and isinstance(inc, list):
+                for name in inc:
+                    if isinstance(name, str) and name.strip():
+                        registered.add(name.strip())
+            elif raw_path.startswith("skills/"):
+                parts = raw_path.split("/")
+                if len(parts) >= 2 and parts[1]:
+                    registered.add(parts[1])
+
+    return {
+        "exists": True,
+        "path": manifest_rel,
+        "registered_skills": sorted(registered),
+        "parse_error": None,
+    }
+
+
 def extract_doc_catalog(repo_root: Path, known_cli_commands: list[str]) -> dict[str, Any]:
     """Extract Documentation & Skill Claim Catalog from markdown docs and skills/*/SKILL.md."""
     repo = repo_root.resolve()
@@ -501,6 +557,7 @@ def extract_doc_catalog(repo_root: Path, known_cli_commands: list[str]) -> dict[
         "numbered_gap_tables": numbered_gap_tables,
         "documented_gap_modules": sorted(documented_gap_modules),
         "skill_command_coverage": skill_cmd_map,
+        "skill_manifest": _extract_skill_manifest(repo),
     }
 
 
@@ -766,6 +823,77 @@ def scan_code_doc_parity(
                 },
             }
         )
+
+    # 8b. Skill-Manifest Parity Gate (.agents/skills.json vs skills/*/SKILL.md)
+    skill_manifest = doc_cat.get("skill_manifest") or {}
+    if skill_manifest.get("exists"):
+        manifest_path = skill_manifest.get("path", ".agents/skills.json")
+        if skill_manifest.get("parse_error"):
+            disparities.append(
+                {
+                    "title": f"Skill manifest {manifest_path} is invalid JSON: {skill_manifest['parse_error']}",
+                    "severity": "high",
+                    "category": "skill-manifest-disparity",
+                    "doc_claim": f"{manifest_path} must be a valid JSON skill manifest",
+                    "code_reality": f"Failed parsing {manifest_path}: {skill_manifest['parse_error']}",
+                    "description": f"Could not parse {manifest_path}: {skill_manifest['parse_error']}",
+                    "evidence": {
+                        "manifest_path": manifest_path,
+                        "parse_error": skill_manifest["parse_error"],
+                    },
+                }
+            )
+        else:
+            disk_skills = set(code_cat["skills"])
+            reg_skills = set(skill_manifest.get("registered_skills", []))
+            unregistered = sorted(disk_skills - reg_skills)
+            phantom = sorted(reg_skills - disk_skills)
+            if unregistered:
+                disparities.append(
+                    {
+                        "title": (
+                            f"Skill manifest {manifest_path} omits {len(unregistered)} "
+                            f"skill(s) on disk: {', '.join(unregistered)}"
+                        ),
+                        "severity": "high",
+                        "category": "skill-manifest-disparity",
+                        "doc_claim": f"{manifest_path} registers {len(reg_skills)} skill(s): {', '.join(sorted(reg_skills))}",
+                        "code_reality": f"skills/*/SKILL.md on disk contains unregistered skill(s): {', '.join(unregistered)}",
+                        "description": (
+                            f"Skill director(ies) with SKILL.md exist on disk under skills/ but are not "
+                            f"listed in {manifest_path}: {', '.join(unregistered)}."
+                        ),
+                        "evidence": {
+                            "manifest_path": manifest_path,
+                            "unregistered_skills": unregistered,
+                            "disk_skills": sorted(disk_skills),
+                            "registered_skills": sorted(reg_skills),
+                        },
+                    }
+                )
+            if phantom:
+                disparities.append(
+                    {
+                        "title": (
+                            f"Skill manifest {manifest_path} lists {len(phantom)} "
+                            f"phantom skill(s) missing on disk: {', '.join(phantom)}"
+                        ),
+                        "severity": "high",
+                        "category": "skill-manifest-disparity",
+                        "doc_claim": f"{manifest_path} lists skill(s): {', '.join(phantom)}",
+                        "code_reality": f"No matching skills/<name>/SKILL.md exists on disk for: {', '.join(phantom)}",
+                        "description": (
+                            f"{manifest_path} references skill(s) that do not exist as "
+                            f"skills/<name>/SKILL.md on disk: {', '.join(phantom)}."
+                        ),
+                        "evidence": {
+                            "manifest_path": manifest_path,
+                            "phantom_skills": phantom,
+                            "disk_skills": sorted(disk_skills),
+                            "registered_skills": sorted(reg_skills),
+                        },
+                    }
+                )
 
     # 9. Reconcile against Open WAL entries in black.db if present
     store = BlackStore(black_home)

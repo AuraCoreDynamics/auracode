@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://black-framework.local/schemas/context_pack.v1.schema.json",
+  "title": "BLACK Framework Context Pack Schema v1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "byte_budget",
+    "actual_bytes",
+    "truncated",
+    "redactions_count",
+    "format",
+    "repos"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "generated_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "byte_budget": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "actual_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "redactions_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "format": {
+      "type": "string",
+      "enum": ["json", "md", "txt"]
+    },
+    "repos": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/repoContext" }
+    }
+  },
+  "$defs": {
+    "gitInfo": {
+      "type": "object",
+      "required": ["branch", "head_sha", "dirty", "dirty_count"],
+      "properties": {
+        "is_git": { "type": "boolean" },
+        "branch": { "type": ["string", "null"] },
+        "head_sha": { "type": ["string", "null"] },
+        "dirty": { "type": "boolean" },
+        "dirty_count": { "type": "integer", "minimum": 0 },
+        "upstream": { "type": ["string", "null"] },
+        "ahead_count": { "type": "integer", "minimum": 0 },
+        "behind_count": { "type": "integer", "minimum": 0 },
+        "behind_origin": { "type": "boolean" },
+        "clean_and_synced": { "type": "boolean" }
+      }
+    },
+    "configEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "content", "redacted"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "content": { "type": "string" },
+        "redacted": { "type": "boolean" }
+      }
+    },
+    "cliProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "exit_code", "output"],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "exit_code": { "type": "integer" },
+        "output": { "type": "string" }
+      }
+    },
+    "contractSymbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "signature"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "class",
+            "interface",
+            "record",
+            "struct",
+            "enum",
+            "function",
+            "method",
+            "property",
+            "constructor"
+          ]
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "signature": { "type": "string", "minLength": 1 },
+        "namespace": { "type": ["string", "null"] },
+        "bases": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "returns": { "type": ["string", "null"] },
+        "docstring": { "type": ["string", "null"] },
+        "fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "methods": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "modifiers": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "contractFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "language", "docstring", "env_keys", "config_keys", "symbols"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "language": {
+          "type": "string",
+          "enum": ["python", "csharp"]
+        },
+        "docstring": { "type": ["string", "null"] },
+        "env_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "config_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "symbols": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/contractSymbol" }
+        }
+      }
+    },
+    "repoContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "git",
+        "build_manifests",
+        "entry_points",
+        "app_manifest",
+        "configs",
+        "cli_probes",
+        "contracts"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "git": { "$ref": "#/$defs/gitInfo" },
+        "build_manifests": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "tree": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "entry_points": {
+          "type": "object",
+          "properties": {
+            "scripts": { "type": "object" },
+            "entry_points": { "type": "object" }
+          }
+        },
+        "app_manifest": {
+          "type": ["object", "null"]
+        },
+        "configs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/configEntry" }
+        },
+        "cli_probes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/cliProbe" }
+        },
+        "contracts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/contractFile" }
+        }
+      }
+    }
+  }
+}
