@@ -1235,6 +1235,118 @@ def create_mcp_server(engine: Any) -> Any | None:
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
+    @server.tool()
+    async def auracode_fleet_snapshot(
+        repos: list[str] | None = None,
+        include_pypi: bool = True,
+        include_ci: bool = True,
+    ) -> str:
+        """Capture a deterministic, zero-LLM status snapshot across registered fleet repos.
+
+        Use this first during cold/warm starts instead of running shell git/gh probes or
+        reading manifest files across multiple repositories with auracode_read_file or
+        auracode_bash. Returns git branch/dirty/sync/head, pre-push hook status, local
+        vs PyPI versions, and latest GitHub Actions run per repo.
+        """
+        import asyncio
+        import json
+
+        from auracode.engine.introspection import fleet_snapshot
+
+        try:
+            snap = await asyncio.to_thread(
+                fleet_snapshot,
+                repos=repos,
+                include_pypi=include_pypi,
+                include_ci=include_ci,
+            )
+            return json.dumps(snap, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def black_context_pack(
+        repos: list[str] | None = None,
+        preset: str = "seams",
+        max_bytes: int = 32000,
+        fmt: str = "markdown",
+    ) -> str:
+        """Build a deterministic, secret-redacted multi-repo AST context pack.
+
+        Prefer this single call over repeatedly invoking auracode_read_file to discover
+        public contracts, manifests, entry points, and cross-repo seams. Defaults to
+        registered fleet workspaces when repos is omitted.
+        """
+        import asyncio
+        import json
+
+        from auracode.engine.introspection import build_fleet_context_pack
+
+        try:
+            pack = await asyncio.to_thread(
+                build_fleet_context_pack,
+                repos=repos,
+                preset=preset,
+                max_bytes=max_bytes,
+                fmt=fmt,
+            )
+            return json.dumps(pack, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def auracode_ci_failed_logs(
+        repo: str | None = None,
+        run_id: str | None = None,
+        tail_lines: int = 80,
+    ) -> str:
+        """Fetch secret-redacted trailing failure logs for a GitHub Actions run.
+
+        Prefer this over auracode_bash when triaging a failed CI run. Accepts a
+        registered fleet workspace name, explicit repo path, or defaults to cwd.
+        Degrades cleanly when gh CLI is unavailable, unauthenticated, or offline.
+        """
+        import asyncio
+        import json
+
+        from auracode.engine.introspection import fetch_ci_failed_logs
+
+        try:
+            logs = await asyncio.to_thread(
+                fetch_ci_failed_logs,
+                repo_path=repo,
+                run_id=run_id,
+                tail_lines=tail_lines,
+            )
+            return json.dumps(logs, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @server.tool()
+    async def black_latest_handoff(
+        epic_slug: str | None = None,
+        black_home: str | None = None,
+    ) -> str:
+        """Load the most recent secret-redacted BLACK epic handoff JSON for warm starts.
+
+        Prefer this over scanning ~/.black/epics with shell commands or reading handoff
+        files individually. Also returns up to 5 recent handoff paths for discoverability.
+        """
+        import asyncio
+        import json
+
+        from auracode.engine.introspection import get_latest_black_handoff
+
+        try:
+            handoff = await asyncio.to_thread(
+                get_latest_black_handoff,
+                epic_slug=epic_slug,
+                black_home=black_home,
+            )
+            return json.dumps(handoff, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
     return server
 
 

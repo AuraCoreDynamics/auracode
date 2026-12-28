@@ -186,6 +186,37 @@ def status() -> None:
         click.echo(f"    - {runner} -> {digest}")
 
 
+@ci.command("logs")
+@click.option(
+    "--repo",
+    default=None,
+    help="Registered fleet workspace name or repository path (defaults to cwd).",
+)
+@click.option("--run-id", default=None, help="Specific GitHub Actions run ID.")
+@click.option("--tail", default=80, type=int, help="Number of trailing log lines to display.")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Output raw JSON.")
+def logs(repo: str | None, run_id: str | None, tail: int, as_json: bool) -> None:
+    """Fetch secret-redacted trailing failure logs from GitHub Actions."""
+    from auracode.engine.introspection import fetch_ci_failed_logs
+
+    res = fetch_ci_failed_logs(repo_path=repo, run_id=run_id, tail_lines=tail)
+    if as_json:
+        click.echo(json.dumps(res, indent=2))
+        return
+
+    if res.get("error"):
+        click.echo(f"Error: {res['error']}", err=True)
+        sys.exit(1)
+
+    click.echo(
+        f"Repo: {res.get('repo')} | Run: {res.get('run_id')} | "
+        f"Workflow: {res.get('workflow') or '-'} | Branch: {res.get('branch') or '-'}"
+    )
+    click.echo(f"Lines: {res.get('total_lines', 0)} (truncated={res.get('truncated', False)})")
+    if res.get("log_tail"):
+        click.echo(res["log_tail"])
+
+
 @ci.command("install-hook")
 @click.option("--repo", type=click.Path(exists=True), default=".", help="Target repository path")
 def install_hook(repo: str) -> None:

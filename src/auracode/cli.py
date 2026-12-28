@@ -15,40 +15,33 @@ class _DefaultGroup(click.Group):
     """A Click group that invokes the REPL when no subcommand is given."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-        excluded = ("--help", "-h", "--version")
-        if any(a in excluded for a in args) and not args[0:1] == ["repl"]:
-            # If user asked for top-level --help/--version or subcommand --help, do not rewrite
-            first_non_opt = None
-            idx = 0
-            while idx < len(args):
-                tok = args[idx]
-                if tok == "--config":
-                    idx += 2
-                    continue
-                if tok.startswith("-"):
-                    idx += 1
-                    continue
-                first_non_opt = tok
-                break
-            if first_non_opt is None or first_non_opt in self.commands:
-                return super().parse_args(ctx, args)
-
         first_non_opt = None
-        insert_idx = len(args)
+        has_top_level_meta = False
         idx = 0
         while idx < len(args):
             tok = args[idx]
+            if tok == "--":
+                if idx + 1 < len(args):
+                    first_non_opt = args[idx + 1]
+                break
             if tok == "--config":
                 idx += 2
+                continue
+            if tok.startswith("--config="):
+                idx += 1
+                continue
+            if tok in ("--help", "-h", "--version"):
+                has_top_level_meta = True
+                idx += 1
                 continue
             if tok.startswith("-"):
                 idx += 1
                 continue
             first_non_opt = tok
-            insert_idx = idx
             break
-        if not args or first_non_opt is None or first_non_opt not in self.commands:
-            args = [*args[:insert_idx], "repl", *args[insert_idx:]]
+
+        if first_non_opt is None and not has_top_level_meta:
+            args = [*args, "repl"]
         return super().parse_args(ctx, args)
 
 
@@ -354,6 +347,37 @@ def fleet_list() -> None:
         click.echo(
             f"  - {ws['name']:<20} {ws['path']} ({ws['branch']}) [{status_flag}]{conflict_flag}"
         )
+
+
+@fleet.command("snapshot")
+@click.option("--json", "as_json", is_flag=True, default=False, help="Output raw JSON snapshot.")
+@click.option(
+    "--offline",
+    is_flag=True,
+    default=False,
+    help="Skip PyPI and GitHub Actions lookups.",
+)
+@click.option(
+    "--repo",
+    "repos",
+    multiple=True,
+    help="Filter to specific workspace name or path (repeatable).",
+)
+def fleet_snapshot_cmd(as_json: bool, offline: bool, repos: tuple[str, ...]) -> None:
+    """Capture a deterministic status snapshot across registered fleet repos."""
+    import json
+
+    from auracode.engine.introspection import fleet_snapshot, render_fleet_snapshot_markdown
+
+    snap = fleet_snapshot(
+        repos=list(repos) if repos else None,
+        include_pypi=not offline,
+        include_ci=not offline,
+    )
+    if as_json:
+        click.echo(json.dumps(snap, indent=2))
+    else:
+        click.echo(render_fleet_snapshot_markdown(snap))
 
 
 @main.group()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -161,11 +162,54 @@ def test_sync_innate_aurasprout_from_standalone_receipt_wheel_layout(tmp_path: P
     assert (ws / ".agents" / "skills" / "aurasprout-demo-sandbox" / "SKILL.md").is_file()
 
 
-def test_sync_innate_aurasprout_from_active_package_fallback(tmp_path: Path) -> None:
+def test_sync_innate_aurasprout_from_active_package_fallback(tmp_path: Path, monkeypatch) -> None:
     user_root = tmp_path / "EmptyAuraSprout"
     user_root.mkdir()
     ws = tmp_path / "workspace"
     ws.mkdir()
+
+    expected_skills = (
+        "aurasprout",
+        "aurasprout-catalog",
+        "aurasprout-demo-sandbox",
+        "aurasprout-deploy-app",
+    )
+    pkg_dir = tmp_path / "fake_site_packages" / "aurasprout"
+    pkg_dir.mkdir(parents=True)
+    fake_init = pkg_dir / "__init__.py"
+    fake_init.write_text("", encoding="utf-8")
+
+    bundled_dir = pkg_dir / "_bundled"
+    bundled_dir.mkdir()
+    for skill_name in expected_skills:
+        skill_dir = bundled_dir / "skills" / skill_name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(f"---\nname: {skill_name}\n---\n", encoding="utf-8")
+    (bundled_dir / "app.manifest.json").write_text(
+        json.dumps(
+            {
+                "appId": "aurasprout",
+                "version": "0.4.1",
+                "distribution": {"skills": [f"skills/{name}" for name in expected_skills]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    real_find_spec = importlib.util.find_spec
+    fake_spec = importlib.util.spec_from_file_location(
+        "aurasprout",
+        fake_init,
+        submodule_search_locations=[str(pkg_dir)],
+    )
+    assert fake_spec is not None
+
+    def _patched_find_spec(name: str, package: str | None = None):
+        if name == "aurasprout":
+            return fake_spec
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", _patched_find_spec)
 
     res = sync_registered_skills(
         user_root=user_root,
@@ -175,10 +219,5 @@ def test_sync_innate_aurasprout_from_active_package_fallback(tmp_path: Path) -> 
         mode="copy",
     )
     assert res["apps_matched"] == ["aurasprout"]
-    for skill_name in (
-        "aurasprout",
-        "aurasprout-catalog",
-        "aurasprout-demo-sandbox",
-        "aurasprout-deploy-app",
-    ):
+    for skill_name in expected_skills:
         assert (ws / ".agents" / "skills" / skill_name / "SKILL.md").is_file()

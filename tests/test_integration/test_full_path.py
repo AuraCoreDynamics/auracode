@@ -226,7 +226,11 @@ class TestMcpServerIntegration:
             assert "auracode_propose_amendment" in registered_tools
             assert "auracode_inject_amendment" in registered_tools
             assert "auracode_decision_packets" in registered_tools
-            assert len(registered_tools) == 41
+            assert "auracode_fleet_snapshot" in registered_tools
+            assert "black_context_pack" in registered_tools
+            assert "auracode_ci_failed_logs" in registered_tools
+            assert "black_latest_handoff" in registered_tools
+            assert len(registered_tools) == 45
 
         finally:
             if saved is not None:
