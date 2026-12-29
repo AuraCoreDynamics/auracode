@@ -102,6 +102,39 @@ jobs:
         assert "some-thirdparty/unknown-action@v2" in str(exc_info.value)
 
 
+def test_trivy_action_is_supported() -> None:
+    """aquasecurity/trivy-action translates to a shell-quoted trivy command with local fallback."""
+    yaml_content = """
+name: CI
+on: [push]
+jobs:
+  cve-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Trivy filesystem vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+"""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        wf_file = Path(tmp_dir) / "ci.yml"
+        wf_file.write_text(yaml_content, encoding="utf-8")
+
+        parser = WorkflowParser()
+        jobs = parser.parse_file(wf_file)
+
+        assert len(jobs) == 1
+        assert len(jobs[0].steps) == 1
+        cmd = jobs[0].steps[0].run
+        assert "trivy fs" in cmd
+        assert "--severity CRITICAL,HIGH" in cmd
+        assert "--exit-code 1" in cmd
+        assert "command -v trivy" in cmd
+
+
 def test_matrix_include_exclude() -> None:
     """A2.3: Verify matrix expansion handles include and exclude correctly."""
     yaml_content = """

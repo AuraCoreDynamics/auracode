@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import shlex
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +40,7 @@ _SUPPORTED_ACTIONS = {
     "actions/upload-artifact",
     "actions/download-artifact",
     "actions/cache",
+    "aquasecurity/trivy-action",
 }
 
 
@@ -317,6 +319,26 @@ class WorkflowParser:
                                 CiStep(
                                     name=eval_step_name,
                                     run="echo '::notice::Cache hit verified.'",
+                                    shell="bash",
+                                    continue_on_error=continue_on_error,
+                                )
+                            )
+                        elif "aquasecurity/trivy-action" in action_base:
+                            with_dict = raw_step.get("with", {}) or {}
+                            scan_type = shlex.quote(str(with_dict.get("scan-type", "fs")))
+                            scan_ref = shlex.quote(str(with_dict.get("scan-ref", ".")))
+                            severity = shlex.quote(str(with_dict.get("severity", "CRITICAL,HIGH")))
+                            exit_code = shlex.quote(str(with_dict.get("exit-code", "1")))
+                            job_steps.append(
+                                CiStep(
+                                    name=eval_step_name,
+                                    run=(
+                                        "if command -v trivy >/dev/null 2>&1; then "
+                                        f"trivy {scan_type} --severity {severity} "
+                                        f"--exit-code {exit_code} {scan_ref}; "
+                                        "else echo '::notice::trivy not installed locally; "
+                                        "deferring vulnerability scan to remote CI.'; fi"
+                                    ),
                                     shell="bash",
                                     continue_on_error=continue_on_error,
                                 )
