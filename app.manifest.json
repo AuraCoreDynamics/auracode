@@ -2,7 +2,7 @@
   "$schema": "https://auragrid.io/schemas/app.manifest.schema.json",
   "appId": "auracode",
   "name": "AuraCode - Unified DevSecOps & BLACK Deterministic Engineering Plane",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts",
   "websiteUrl": "https://github.com/AuraCoreDynamics/auracode",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/auracode.git",

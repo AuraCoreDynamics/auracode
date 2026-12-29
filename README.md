@@ -1,6 +1,6 @@
 # AuraCode
 
-![Version](https://img.shields.io/badge/version-1.1.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+![Version](https://img.shields.io/badge/version-1.2.0-blue) ![Python](https://img.shields.io/badge/python-3.12%2B-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
 **Terminal-native, sovereign, and vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts.**
 
@@ -830,7 +830,7 @@ auracode bundle inspect dist/my-app.aurabundle
 ```
 
 ### 6. Autonomous CI/CD Subsystem (`auracode ci`) & BLACK Engineering Plane (`black`)
-AuraCode v1.1.0 unifies a vendor-agnostic CI/CD orchestration subsystem with the 100% stdlib **BLACK Deterministic Engineering Plane** (`black` CLI and `black-*` skills; see [BLACK.md](./BLACK.md)):
+AuraCode v1.2.0 unifies a vendor-agnostic CI/CD orchestration subsystem with the 100% stdlib **BLACK Deterministic Engineering Plane** (`black` CLI and `black-*` skills; see [BLACK.md](./BLACK.md)):
 
 ```bash
 # Launch the Unified AuraCode | BLACK Supervisory Oversight Workbench (:8765)

@@ -1,4 +1,4 @@
-"""Deterministic Code-vs-Docs Capability Catalog & WAL Parity Scanner (v1.1).
+"""Deterministic Code-vs-Docs Capability Catalog & WAL Parity Scanner (v1.2).
 
 Extracts a structured Code Capability Catalog (AST CLI commands, modules, schemas,
 packs, test function counts, version declarations, and root script hygiene) and

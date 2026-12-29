@@ -3467,7 +3467,7 @@ OPENAPI_SPEC: dict[str, Any] = {
     "info": {
         "title": "AuraCode | BLACK Supervisory Oversight Workbench API",
         "description": "Deterministic REST endpoints powering human-compute teaming, semantic subsystem graph inspection, runtime ops telemetry ingestion, and supervisory bug triage.",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "contact": {
             "name": "AuraCore Dynamics & BLACK Framework Engineering",
             "url": "https://github.com/AuraCoreDynamics/auracode",

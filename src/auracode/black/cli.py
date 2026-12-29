@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Unified Polyglot CLI (v1.1)."""
+"""BLACK Framework Unified Polyglot CLI (v1.2)."""
 
 from __future__ import annotations
 

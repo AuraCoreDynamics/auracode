@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Automated Polyglot Pre-Flight, AST Security & Rule 12/17 Verifier (v1.1)."""
+"""BLACK Framework Automated Polyglot Pre-Flight, AST Security & Rule 12/17 Verifier (v1.2)."""
 
 from __future__ import annotations
 
@@ -1196,7 +1196,7 @@ def run_preflight(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework Polyglot Preflight & Rule 12/17 Verifier (v1.1)"
+        description="BLACK Framework Polyglot Preflight & Rule 12/17 Verifier (v1.2)"
     )
     parser.add_argument(
         "--root", type=Path, default=Path("."), help="Target repository root directory"

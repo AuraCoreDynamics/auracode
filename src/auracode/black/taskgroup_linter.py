@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework Pre-Dispatch Task Group Linter & Phase 0 Contract Differ (v1.1).
+"""BLACK Framework Pre-Dispatch Task Group Linter & Phase 0 Contract Differ (v1.2).
 
 Provides:
   1. Pre-dispatch static verification of Task Group Markdown + Hybrid black-manifest + scoring.json:
@@ -707,7 +707,7 @@ def diff_contracts(code_root: Path, openapi_path: Path) -> tuple[int, list[str]]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework Pre-Dispatch Plan Linter & Contract Differ (v1.1)"
+        description="BLACK Framework Pre-Dispatch Plan Linter & Contract Differ (v1.2)"
     )
     parser.add_argument(
         "--taskgroup", type=Path, required=True, help="Path to Task Group .md document"

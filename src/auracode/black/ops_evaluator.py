@@ -1,4 +1,4 @@
-"""Continuous Runtime Evaluator, AST Anomaly Fingerprinting & Auto-Bug Triage (v1.1).
+"""Continuous Runtime Evaluator, AST Anomaly Fingerprinting & Auto-Bug Triage (v1.2).
 
 Pure Python stdlib engine consuming canonical `ops.*` runtime telemetry identically from:
 1. Tier-2 IPC HTTP (`AURAGRID_LOCAL_URL` + `AURAGRID_IPC_TOKEN` `/cell/events/{topic}`),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BLACK Framework AuraSprout Skill Sync Engine (v1.1).
+"""BLACK Framework AuraSprout Skill Sync Engine (v1.2).
 
 Deterministic pure-stdlib utility that inspects AuraSprout's registered apps
 (`installed_apps.json` and each app's `app.manifest.json` / `sourcePath`),
@@ -428,7 +428,7 @@ def sync_registered_skills(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="BLACK Framework AuraSprout Skill Sync Engine (v1.1)"
+        description="BLACK Framework AuraSprout Skill Sync Engine (v1.2)"
     )
     parser.add_argument("--app", action="append", default=[], help="Filter by AuraSprout appId")
     parser.add_argument(

@@ -1,6 +1,6 @@
-# BLACK Framework (v1.1.0)
+# BLACK Framework (v1.2.0)
 
-**BLACK** is a product-agnostic, human-AI engineering control plane implemented as a **deterministic Python framework** (`black_framework`) paired with **thin, model-agnostic conversational skills** (`skills/*/SKILL.md`), unified inside **AuraCode v1.1.0**.
+**BLACK** is a product-agnostic, human-AI engineering control plane implemented as a **deterministic Python framework** (`black_framework`) paired with **thin, model-agnostic conversational skills** (`skills/*/SKILL.md`), unified inside **AuraCode v1.2.0**.
 
 Instead of asking language models to remember multi-page prose methodology rules or invent schemas and tracking files ad hoc, deterministic rules, graph algorithms, state transitions, static gates, CI/CD parsers, and persistence live in executable Python modules returning structured `--json` output. Conversational skills act strictly as orchestrating front-ends that call `black <command> --json`, surface phase gates to the human Architect, and translate high-level intent into executable work.
 
