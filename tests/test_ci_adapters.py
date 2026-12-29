@@ -76,3 +76,31 @@ def test_local_grid_adapter_execution() -> None:
     engine = adapter.detect_container_engine()
     # On this machine, podman or docker is in PATH
     assert engine in ("podman", "docker", None)
+
+
+def test_local_grid_host_fallback_avoids_container_paths(monkeypatch) -> None:
+    from auracode.ci.schemas import CiJobDefinition, CiStep, CiTaskStatus
+
+    adapter = LocalGridAdapter()
+    monkeypatch.setattr(adapter, "is_container_engine_live", lambda _engine: False)
+
+    job = CiJobDefinition(
+        name="host-fallback-smoke",
+        runs_on="ubuntu-latest",
+        steps=[
+            CiStep(
+                name="Checkout",
+                run="git config --global --add safe.directory /workspace",
+                shell="bash",
+            ),
+            CiStep(name="Check cwd", run="pwd && test -f marker.txt", shell="bash"),
+        ],
+    )
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        repo = Path(tmp_dir)
+        (repo / "marker.txt").write_text("ok", encoding="utf-8")
+        res = adapter.execute_job_locally(repo, job)
+
+    assert res.status == CiTaskStatus.PASSED, res.diagnostic_summary
+    assert res.exit_code == 0

@@ -139,9 +139,11 @@ class LocalGridAdapter(BaseCiAdapter):
             script_lines = [
                 "#!/bin/bash",
                 "set -u",
-                "mkdir -p /home/ci/.dotnet /home/ci/.cache/pip /home/ci/.nuget/packages "
+                "if [ -d /workspace ]; then",
+                "  mkdir -p /home/ci/.dotnet /home/ci/.cache/pip /home/ci/.nuget/packages "
                 "2>/dev/null || true",
-                "cd /workspace",
+                "  cd /workspace",
+                "fi",
                 "",
             ]
 
@@ -240,10 +242,15 @@ class LocalGridAdapter(BaseCiAdapter):
                 if proc is None or proc.returncode == 125:
                     sh_bin = find_shell() or "bash"
                     env_vars = dict(os.environ)
-                    env_vars.update(self.profile.get("env", {}))
+                    for k, v in self.profile.get("env", {}).items():
+                        if isinstance(v, str) and (v.startswith("/home/ci") or v == "/tmp"):
+                            continue
+                        env_vars[k] = v
                     env_vars.update(job.environment)
                     env_vars["CI"] = "true"
                     env_vars["AURA_GRID_JOB_ID"] = job.name
+                    host_gitcfg = Path(tmp_dir) / ".gitconfig"
+                    env_vars["GIT_CONFIG_GLOBAL"] = str(host_gitcfg)
                     target_script = script_file.relative_to(work_dir).as_posix()
                     proc = subprocess.run(
                         [sh_bin, target_script],
