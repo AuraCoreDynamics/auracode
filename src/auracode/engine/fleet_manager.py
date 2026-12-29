@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -90,13 +91,16 @@ class FleetWorkspaceManager:
         conflicts: list[Any] = []
 
         if is_git:
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             try:
                 res = subprocess.run(
                     ["git", "branch", "--show-current"],
                     cwd=str(root_p),
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    creationflags=creationflags,
                 )
                 if res.returncode == 0 and res.stdout.strip():
                     branch = res.stdout.strip()
@@ -104,9 +108,11 @@ class FleetWorkspaceManager:
                 st_res = subprocess.run(
                     ["git", "status", "--porcelain"],
                     cwd=str(root_p),
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    creationflags=creationflags,
                 )
                 if st_res.returncode == 0 and st_res.stdout.strip():
                     is_dirty = True
@@ -114,9 +120,11 @@ class FleetWorkspaceManager:
                 cf_res = subprocess.run(
                     ["git", "diff", "--name-only", "--diff-filter=U"],
                     cwd=str(root_p),
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    creationflags=creationflags,
                 )
                 if cf_res.returncode == 0 and cf_res.stdout.strip():
                     conflicts = [

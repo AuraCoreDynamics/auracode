@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,13 +31,16 @@ def _git_info(repo: Path, *, fetch_remote: bool = True) -> dict[str, Any]:
         }
 
     def _run(args: list[str], timeout: int = 15) -> str:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
             res = subprocess.run(
                 args,
                 cwd=str(repo),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
+                creationflags=creationflags,
                 check=False,
             )
             return res.stdout.strip() if res.returncode == 0 else ""

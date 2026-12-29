@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import types
 import urllib.error
 from pathlib import Path
@@ -536,3 +538,137 @@ class TestCliAndMcp:
 
         handoff_json = await tools["black_latest_handoff"](black_home=str(tmp_path / "empty"))
         assert json.loads(handoff_json)["found"] is False
+
+    def test_mcp_stdio_roundtrip_no_hang_or_stdout_pollution(self, tmp_path: Path) -> None:
+        """Real stdio JSON-RPC regression test ensuring subprocess calls never inherit stdin."""
+        pytest.importorskip("mcp")
+
+        repo = tmp_path / "stdio-repo"
+        _init_git_repo(repo)
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "stdio-repo"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (repo / "service_api.py").write_text(
+            'def health() -> bool:\n    """Return True."""\n    return True\n',
+            encoding="utf-8",
+        )
+        black_home = tmp_path / "black_home"
+        handoff_dir = black_home / "epics" / "demo" / "handoffs"
+        handoff_dir.mkdir(parents=True)
+        (handoff_dir / "latest.json").write_text(
+            json.dumps({"status": "ok"}),
+            encoding="utf-8",
+        )
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "auracode.cli", "mcp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            creationflags=creationflags,
+        )
+        out_q: queue.Queue[str] = queue.Queue()
+        err_lines: list[str] = []
+
+        def _drain_stdout() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                out_q.put(line)
+
+        def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                err_lines.append(line.rstrip())
+
+        threading.Thread(target=_drain_stdout, daemon=True).start()
+        threading.Thread(target=_drain_stderr, daemon=True).start()
+
+        def _rpc(req_id: int, method: str, params: dict[str, Any], timeout: float = 12.0) -> dict:
+            assert proc.stdin is not None
+            payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+            proc.stdin.write(json.dumps(payload) + "\n")
+            proc.stdin.flush()
+            raw = out_q.get(timeout=timeout)
+            parsed = json.loads(raw)
+            assert parsed["id"] == req_id
+            assert "error" not in parsed, f"RPC error for {method}: {parsed}"
+            return parsed
+
+        try:
+            init_resp = _rpc(
+                1,
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-stdio", "version": "1.0"},
+                },
+                timeout=15.0,
+            )
+            assert "serverInfo" in init_resp["result"]
+
+            assert proc.stdin is not None
+            proc.stdin.write(
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            )
+            proc.stdin.flush()
+
+            tools_resp = _rpc(2, "tools/list", {}, timeout=10.0)
+            names = {t["name"] for t in tools_resp["result"]["tools"]}
+            for required in (
+                "auracode_fleet_snapshot",
+                "black_context_pack",
+                "auracode_ci_failed_logs",
+                "black_latest_handoff",
+            ):
+                assert required in names
+
+            h_resp = _rpc(
+                3,
+                "tools/call",
+                {"name": "black_latest_handoff", "arguments": {"black_home": str(black_home)}},
+                timeout=10.0,
+            )
+            h_data = json.loads(h_resp["result"]["content"][0]["text"])
+            assert h_data["found"] is True
+
+            s_resp = _rpc(
+                4,
+                "tools/call",
+                {
+                    "name": "auracode_fleet_snapshot",
+                    "arguments": {"include_pypi": False, "include_ci": False},
+                },
+                timeout=12.0,
+            )
+            s_data = json.loads(s_resp["result"]["content"][0]["text"])
+            assert "repos" in s_data
+
+            c_resp = _rpc(
+                5,
+                "tools/call",
+                {
+                    "name": "black_context_pack",
+                    "arguments": {
+                        "repos": [str(repo)],
+                        "preset": "seams",
+                        "max_bytes": 16000,
+                    },
+                },
+                timeout=12.0,
+            )
+            c_data = json.loads(c_resp["result"]["content"][0]["text"])
+            assert "def health() -> bool" in c_data["content"]
+
+            assert out_q.empty(), "Unexpected extra stdout lines emitted by MCP server"
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()

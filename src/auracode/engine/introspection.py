@@ -28,6 +28,7 @@ GIT_TIMEOUT_SECONDS = 4
 PYPI_TIMEOUT_SECONDS = 4
 GH_TIMEOUT_SECONDS = 5
 MAX_WORKERS = 8
+_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 _JINJA_SET_RE = re.compile(
     r"""\{%-?\s*set\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*["']([^"']+)["']\s*-?%\}"""
@@ -177,11 +178,13 @@ def _run_git(repo_path: Path, args: list[str]) -> subprocess.CompletedProcess[st
         return subprocess.run(
             ["git", *args],
             cwd=str(repo_path),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=GIT_TIMEOUT_SECONDS,
+            creationflags=_SUBPROCESS_FLAGS,
             check=False,
         )
     except Exception:
@@ -291,11 +294,13 @@ def _fetch_last_ci(repo_path: Path) -> dict[str, Any]:
                 "workflowName,status,conclusion,headBranch,databaseId,createdAt",
             ],
             cwd=str(repo_path),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=GH_TIMEOUT_SECONDS,
+            creationflags=_SUBPROCESS_FLAGS,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -509,11 +514,13 @@ def fetch_ci_failed_logs(
                     "databaseId,workflowName,headBranch,createdAt",
                 ],
                 cwd=str(resolved),
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 timeout=GH_TIMEOUT_SECONDS,
+                creationflags=_SUBPROCESS_FLAGS,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -555,11 +562,13 @@ def fetch_ci_failed_logs(
         view_res = subprocess.run(
             [gh_exe, "run", "view", target_run_id, "--log-failed"],
             cwd=str(resolved),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=GH_TIMEOUT_SECONDS,
+            creationflags=_SUBPROCESS_FLAGS,
             check=False,
         )
     except subprocess.TimeoutExpired:

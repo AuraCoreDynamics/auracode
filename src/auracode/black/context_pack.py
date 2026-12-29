@@ -926,14 +926,17 @@ def _run_cli_probe(command: str, cwd: Path, *, redact: bool) -> tuple[dict[str, 
         parts = [p.strip('"') for p in parts]
 
     cmd_args = [exe, *parts[1:]] if exe else parts
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     try:
         res = subprocess.run(
             cmd_args,
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=CLI_PROBE_TIMEOUT_SECONDS,
             shell=False,
+            creationflags=creationflags,
             check=False,
         )
         out = res.stdout or ""
