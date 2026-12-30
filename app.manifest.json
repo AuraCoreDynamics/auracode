@@ -42,6 +42,20 @@
       "description": "Launch Unified AuraCode & BLACK Oversight Workbench"
     }
   ],
+  "cliEntryPoints": [
+    {
+      "name": "auracode",
+      "context": "Python",
+      "entryCommand": "-m auracode.cli",
+      "description": "AuraCode AI coding assistant CLI"
+    },
+    {
+      "name": "black",
+      "context": "Python",
+      "entryCommand": "-m auracode.black.cli",
+      "description": "BLACK deterministic engineering plane CLI"
+    }
+  ],
   "distribution": {
     "channels": [
       "stable"
