@@ -6,6 +6,20 @@
   "description": "Terminal-native, vendor-agnostic AI coding assistant powered by Federated Mixture-of-Experts",
   "websiteUrl": "https://github.com/AuraCoreDynamics/auracode",
   "repositoryUrl": "https://github.com/AuraCoreDynamics/auracode.git",
+  "providesContracts": [
+    {
+      "id": "auracore.code",
+      "version": "1.2.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "contractId": "auracore.router",
+      "version": ">=0.7.0",
+      "preferredImplementationAppId": "aurarouter",
+      "optional": true
+    }
+  ],
   "services": [
     {
       "masId": "auracode-workbench",

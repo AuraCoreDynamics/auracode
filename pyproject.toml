@@ -49,7 +49,6 @@ dependencies = [
     "PyYAML>=6.0",
     "rich>=13.0",
     "httpx>=0.25",
-    "aurarouter>=0.7.0",
 ]
 
 [project.optional-dependencies]
@@ -61,8 +60,11 @@ grid = [
     "grpcio-tools>=1.60",
     "protobuf>=4.25",
 ]
+router = [
+    "aurarouter>=0.7.0",
+]
 all = [
-    "auracode[api,grid]",
+    "auracode[api,grid,router]",
 ]
 dev = [
     "pytest>=8.0",
